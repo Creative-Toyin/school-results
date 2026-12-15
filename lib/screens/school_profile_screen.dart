@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import '../theme/logo_colours.dart';
 import '../theme/school_colours.dart';
 import 'home_screen.dart';
 
@@ -17,6 +18,7 @@ class _SchoolProfileScreenState extends State<SchoolProfileScreen> {
   final _secondary = TextEditingController();
   final _accent = TextEditingController();
   String? _schoolId;
+  String? _logoPath;
   String? _logoUrl;
   bool _busy = false;
   String? _error;
@@ -50,8 +52,8 @@ class _SchoolProfileScreenState extends State<SchoolProfileScreen> {
           .select('id, name, primary_color, secondary_color, accent_color, logo_path')
           .eq('id', membership['school_id'])
           .single();
-      String? logoUrl;
       final logoPath = school['logo_path'] as String?;
+      String? logoUrl;
       if (logoPath != null) {
         logoUrl = await client.storage
             .from('school-logos')
@@ -64,6 +66,7 @@ class _SchoolProfileScreenState extends State<SchoolProfileScreen> {
         _primary.text = school['primary_color'] as String;
         _secondary.text = school['secondary_color'] as String;
         _accent.text = school['accent_color'] as String;
+        _logoPath = logoPath;
         _logoUrl = logoUrl;
       });
     } catch (e) {
@@ -97,12 +100,43 @@ class _SchoolProfileScreenState extends State<SchoolProfileScreen> {
       await client.from('schools').update({'logo_path': path}).eq('id', _schoolId!);
       final url = await client.storage.from('school-logos').createSignedUrl(path, 3600);
       if (!mounted) return;
-      setState(() => _logoUrl = url);
+      setState(() {
+        _logoPath = path;
+        _logoUrl = url;
+      });
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Logo uploaded')),
       );
     } catch (e) {
       if (mounted) setState(() => _error = 'Could not upload logo: $e');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  // Reads the saved logo and fills in three suggested colours.
+  Future<void> _suggestFromLogo() async {
+    if (_logoPath == null) {
+      setState(() => _error = 'Upload a logo first.');
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final bytes = await Supabase.instance.client.storage
+          .from('school-logos')
+          .download(_logoPath!);
+      final colours = await suggestFromLogo(bytes);
+      if (!mounted) return;
+      setState(() {
+        _primary.text = toHex(colours.primary);
+        _secondary.text = toHex(colours.secondary);
+        _accent.text = toHex(colours.accent);
+      });
+    } catch (e) {
+      if (mounted) setState(() => _error = 'Could not read the logo: $e');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -335,6 +369,11 @@ class _SchoolProfileScreenState extends State<SchoolProfileScreen> {
                     _colourField('Main colour', _primary),
                     _colourField('Second colour', _secondary),
                     _colourField('Highlight colour', _accent),
+                    OutlinedButton(
+                      onPressed: _busy ? null : _suggestFromLogo,
+                      child: const Text('Suggest colours from logo'),
+                    ),
+                    const SizedBox(height: 8),
                     OutlinedButton(
                       onPressed: _useBrandColours,
                       child: const Text('Use CornerStreams colours'),
