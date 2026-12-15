@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'screens/landing_screen.dart';
+import 'theme/app_theme.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -19,10 +20,7 @@ class CornerStreamsApp extends StatelessWidget {
     return MaterialApp(
       title: 'CornerStreams',
       debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF0A5DB5)),
-        useMaterial3: true,
-      ),
+      theme: AppTheme.light(),
       home: const LandingScreen(),
     );
   }
