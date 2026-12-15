@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../auth/auth_service.dart';
 import 'landing_screen.dart';
+import 'school_profile_screen.dart';
 
 class HomeScreen extends StatelessWidget {
   const HomeScreen({super.key});
@@ -18,6 +19,14 @@ class HomeScreen extends StatelessWidget {
           children: [
             Text('Signed in as $email'),
             const SizedBox(height: 16),
+            FilledButton(
+              onPressed: () => Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => const SchoolProfileScreen()),
+              ),
+              child: const Text('School profile'),
+            ),
+            const SizedBox(height: 12),
             OutlinedButton(
               onPressed: () async {
                 await signOut();
