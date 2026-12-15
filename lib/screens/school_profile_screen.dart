@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../theme/school_colours.dart';
 import 'home_screen.dart';
@@ -16,6 +17,7 @@ class _SchoolProfileScreenState extends State<SchoolProfileScreen> {
   final _secondary = TextEditingController();
   final _accent = TextEditingController();
   String? _schoolId;
+  String? _logoUrl;
   bool _busy = false;
   String? _error;
 
@@ -45,9 +47,16 @@ class _SchoolProfileScreenState extends State<SchoolProfileScreen> {
           .single();
       final school = await client
           .from('schools')
-          .select('id, name, primary_color, secondary_color, accent_color')
+          .select('id, name, primary_color, secondary_color, accent_color, logo_path')
           .eq('id', membership['school_id'])
           .single();
+      String? logoUrl;
+      final logoPath = school['logo_path'] as String?;
+      if (logoPath != null) {
+        logoUrl = await client.storage
+            .from('school-logos')
+            .createSignedUrl(logoPath, 3600);
+      }
       if (!mounted) return;
       setState(() {
         _schoolId = school['id'] as String;
@@ -55,9 +64,47 @@ class _SchoolProfileScreenState extends State<SchoolProfileScreen> {
         _primary.text = school['primary_color'] as String;
         _secondary.text = school['secondary_color'] as String;
         _accent.text = school['accent_color'] as String;
+        _logoUrl = logoUrl;
       });
     } catch (e) {
       if (mounted) setState(() => _error = 'Could not load school: $e');
+    }
+  }
+
+  Future<void> _uploadLogo() async {
+    final picked = await ImagePicker().pickImage(
+      source: ImageSource.gallery,
+      maxWidth: 800,
+      imageQuality: 85,
+    );
+    if (picked == null || _schoolId == null) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final client = Supabase.instance.client;
+      final bytes = await picked.readAsBytes();
+      final path = '$_schoolId/logo';
+      await client.storage.from('school-logos').uploadBinary(
+            path,
+            bytes,
+            fileOptions: FileOptions(
+              upsert: true,
+              contentType: picked.mimeType ?? 'image/png',
+            ),
+          );
+      await client.from('schools').update({'logo_path': path}).eq('id', _schoolId!);
+      final url = await client.storage.from('school-logos').createSignedUrl(path, 3600);
+      if (!mounted) return;
+      setState(() => _logoUrl = url);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Logo uploaded')),
+      );
+    } catch (e) {
+      if (mounted) setState(() => _error = 'Could not upload logo: $e');
+    } finally {
+      if (mounted) setState(() => _busy = false);
     }
   }
 
@@ -117,6 +164,25 @@ class _SchoolProfileScreenState extends State<SchoolProfileScreen> {
       context,
       MaterialPageRoute(builder: (_) => const HomeScreen()),
       (_) => false,
+    );
+  }
+
+  Widget _logoBox() {
+    if (_logoUrl == null) {
+      return Container(
+        width: 96,
+        height: 96,
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: Colors.black12),
+        ),
+        child: const Icon(Icons.school, size: 40, color: Colors.black38),
+      );
+    }
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(16),
+      child: Image.network(_logoUrl!, width: 96, height: 96, fit: BoxFit.contain),
     );
   }
 
@@ -247,6 +313,16 @@ class _SchoolProfileScreenState extends State<SchoolProfileScreen> {
                 child: ListView(
                   padding: const EdgeInsets.all(24),
                   children: [
+                    Center(child: _logoBox()),
+                    const SizedBox(height: 12),
+                    Center(
+                      child: OutlinedButton.icon(
+                        onPressed: _busy ? null : _uploadLogo,
+                        icon: const Icon(Icons.upload),
+                        label: const Text('Upload school logo'),
+                      ),
+                    ),
+                    const SizedBox(height: 24),
                     TextField(
                       controller: _name,
                       decoration: const InputDecoration(labelText: 'School name'),
