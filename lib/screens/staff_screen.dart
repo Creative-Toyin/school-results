@@ -569,6 +569,11 @@ class _StaffScreenState extends State<StaffScreen> {
             icon: const Icon(Icons.print_rounded),
             label: const Text('Print'),
           ),
+          TextButton.icon(
+            onPressed: () => _downloadCodes(people),
+            icon: const Icon(Icons.download_rounded),
+            label: const Text('Download'),
+          ),
           FilledButton(
             onPressed: () => Navigator.pop(ctx),
             child: const Text('Done'),
@@ -578,7 +583,7 @@ class _StaffScreenState extends State<StaffScreen> {
     );
   }
 
-  Future<void> _printCodes(List<Map<String, String>> people) async {
+  Future<Uint8List> _codesPdf(List<Map<String, String>> people) async {
     final doc = pw.Document();
     doc.addPage(
       pw.MultiPage(
@@ -606,10 +611,30 @@ class _StaffScreenState extends State<StaffScreen> {
         ],
       ),
     );
+    return doc.save();
+  }
+
+  Future<void> _printCodes(List<Map<String, String>> people) async {
     await Printing.layoutPdf(
-      onLayout: (_) async => doc.save(),
+      onLayout: (_) => _codesPdf(people),
       name: 'staff-login-codes',
     );
+  }
+
+  Future<void> _downloadCodes(List<Map<String, String>> people) async {
+    try {
+      final bytes = await _codesPdf(people);
+      await FileSaver.instance.saveFile(
+        name: 'staff-login-codes',
+        bytes: bytes,
+        fileExtension: 'pdf',
+        mimeType: MimeType.pdf,
+      );
+    } catch (e) {
+      if (mounted) {
+        setState(() => _error = 'Could not download the codes: $e');
+      }
+    }
   }
 
   void _continue() {
