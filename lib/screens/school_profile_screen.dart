@@ -1,8 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+
+import '../theme/app_theme.dart';
 import '../theme/logo_colours.dart';
 import '../theme/school_colours.dart';
+import '../widgets/press_effects.dart';
 import 'home_screen.dart';
 
 class SchoolProfileScreen extends StatefulWidget {
@@ -49,7 +52,9 @@ class _SchoolProfileScreenState extends State<SchoolProfileScreen> {
           .single();
       final school = await client
           .from('schools')
-          .select('id, name, primary_color, secondary_color, accent_color, logo_path')
+          .select(
+            'id, name, primary_color, secondary_color, accent_color, logo_path',
+          )
           .eq('id', membership['school_id'])
           .single();
       final logoPath = school['logo_path'] as String?;
@@ -89,7 +94,9 @@ class _SchoolProfileScreenState extends State<SchoolProfileScreen> {
       final client = Supabase.instance.client;
       final bytes = await picked.readAsBytes();
       final path = '$_schoolId/logo';
-      await client.storage.from('school-logos').uploadBinary(
+      await client.storage
+          .from('school-logos')
+          .uploadBinary(
             path,
             bytes,
             fileOptions: FileOptions(
@@ -97,16 +104,20 @@ class _SchoolProfileScreenState extends State<SchoolProfileScreen> {
               contentType: picked.mimeType ?? 'image/png',
             ),
           );
-      await client.from('schools').update({'logo_path': path}).eq('id', _schoolId!);
-      final url = await client.storage.from('school-logos').createSignedUrl(path, 3600);
+      await client
+          .from('schools')
+          .update({'logo_path': path})
+          .eq('id', _schoolId!);
+      final url = await client.storage
+          .from('school-logos')
+          .createSignedUrl(path, 3600);
       if (!mounted) return;
       setState(() {
         _logoPath = path;
         _logoUrl = url;
       });
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Logo uploaded')),
-      );
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('Logo uploaded')));
     } catch (e) {
       if (mounted) setState(() => _error = 'Could not upload logo: $e');
     } finally {
@@ -166,8 +177,9 @@ class _SchoolProfileScreenState extends State<SchoolProfileScreen> {
       return;
     }
     if (!isReadable(colours.primary) || !isReadable(colours.secondary)) {
-      setState(() => _error =
-          'The main and second colours must be dark enough for white text. Pick a darker shade.');
+      setState(
+        () => _error = 'The main and second colours must be dark enough for white text. Pick a darker shade.',
+      );
       return;
     }
     setState(() {
@@ -175,17 +187,19 @@ class _SchoolProfileScreenState extends State<SchoolProfileScreen> {
       _error = null;
     });
     try {
-      await Supabase.instance.client.from('schools').update({
-        'name': _name.text.trim(),
-        'primary_color': toHex(colours.primary),
-        'secondary_color': toHex(colours.secondary),
-        'accent_color': toHex(colours.accent),
-        'theme_color': toHex(colours.primary),
-      }).eq('id', _schoolId!);
+      await Supabase.instance.client
+          .from('schools')
+          .update({
+            'name': _name.text.trim(),
+            'primary_color': toHex(colours.primary),
+            'secondary_color': toHex(colours.secondary),
+            'accent_color': toHex(colours.accent),
+            'theme_color': toHex(colours.primary),
+          })
+          .eq('id', _schoolId!);
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('School profile saved')),
-      );
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('School profile saved')));
     } catch (e) {
       if (mounted) setState(() => _error = 'Could not save: $e');
     } finally {
@@ -193,7 +207,12 @@ class _SchoolProfileScreenState extends State<SchoolProfileScreen> {
     }
   }
 
+  // Goes back to the screen that opened this one. If there is none, opens Home.
   void _continue() {
+    if (Navigator.canPop(context)) {
+      Navigator.pop(context);
+      return;
+    }
     Navigator.pushAndRemoveUntil(
       context,
       MaterialPageRoute(builder: (_) => const HomeScreen()),
@@ -201,38 +220,121 @@ class _SchoolProfileScreenState extends State<SchoolProfileScreen> {
     );
   }
 
-  Widget _logoBox() {
-    if (_logoUrl == null) {
-      return Container(
-        width: 96,
-        height: 96,
-        decoration: BoxDecoration(
-          color: Colors.white,
-          borderRadius: BorderRadius.circular(16),
-          border: Border.all(color: Colors.black12),
+  Widget _panel({required Widget child}) {
+    return Container(
+      padding: const EdgeInsets.all(24),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(color: Brand.line),
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x14000000),
+            blurRadius: 24,
+            offset: Offset(0, 8),
+          ),
+        ],
+      ),
+      child: child,
+    );
+  }
+
+  Widget _panelHeader(
+    IconData icon,
+    Color colour,
+    Color background,
+    String title,
+  ) {
+    return Row(
+      children: [
+        Container(
+          padding: const EdgeInsets.all(10),
+          decoration: BoxDecoration(
+            color: background,
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: Icon(icon, color: colour),
         ),
-        child: const Icon(Icons.school, size: 40, color: Colors.black38),
-      );
-    }
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(16),
-      child: Image.network(_logoUrl!, width: 96, height: 96, fit: BoxFit.contain),
+        const SizedBox(width: 12),
+        Text(
+          title,
+          style: const TextStyle(
+            fontSize: 20,
+            fontWeight: FontWeight.w700,
+            color: Brand.navy,
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _sectionTitle(String text) {
+    return Padding(
+      padding: const EdgeInsets.only(top: 8, bottom: 12),
+      child: Text(
+        text,
+        style: const TextStyle(
+          fontSize: 18,
+          fontWeight: FontWeight.w700,
+          color: Brand.navy,
+        ),
+      ),
+    );
+  }
+
+  Widget _messageBox(String text) {
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.only(top: 16),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: const Color(0xFFFDECEC),
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Text(
+        text,
+        style: TextStyle(fontSize: 14, color: Colors.red.shade700),
+      ),
+    );
+  }
+
+  Widget _logoBox() {
+    final Widget child = _logoUrl == null
+        ? const Icon(Icons.school_rounded, size: 44, color: Brand.blue)
+        : Image.network(_logoUrl!, width: 96, height: 96, fit: BoxFit.contain);
+    return Container(
+      width: 120,
+      height: 120,
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(color: Brand.line),
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x14000000),
+            blurRadius: 20,
+            offset: Offset(0, 6),
+          ),
+        ],
+      ),
+      child: child,
     );
   }
 
   Widget _colourField(String label, TextEditingController controller) {
     final colour = parseHex(controller.text);
     return Padding(
-      padding: const EdgeInsets.only(bottom: 16),
+      padding: const EdgeInsets.only(bottom: 14),
       child: Row(
         children: [
           Container(
             width: 44,
             height: 44,
             decoration: BoxDecoration(
-              color: colour ?? Colors.grey.shade300,
-              borderRadius: BorderRadius.circular(10),
-              border: Border.all(color: Colors.black12),
+              color: colour ?? Brand.line,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: Brand.line),
             ),
           ),
           const SizedBox(width: 12),
@@ -243,7 +345,9 @@ class _SchoolProfileScreenState extends State<SchoolProfileScreen> {
               decoration: InputDecoration(
                 labelText: label,
                 hintText: '#0A5DB5',
-                errorText: colour == null ? 'Use a hex code like #0A5DB5' : null,
+                errorText: colour == null
+                    ? 'Use a hex code like #0A5DB5'
+                    : null,
               ),
             ),
           ),
@@ -254,7 +358,10 @@ class _SchoolProfileScreenState extends State<SchoolProfileScreen> {
 
   Widget _preview(SchoolColours? c) {
     if (c == null) {
-      return const Text('Type three valid hex codes to see your colours.');
+      return const Text(
+        'Type three valid hex codes to see your colours.',
+        style: TextStyle(color: Brand.muted),
+      );
     }
     final problems = [
       if (!isReadable(c.primary)) 'main',
@@ -268,7 +375,7 @@ class _SchoolProfileScreenState extends State<SchoolProfileScreen> {
           decoration: BoxDecoration(
             color: Colors.white,
             borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: Colors.black12),
+            border: Border.all(color: Brand.line),
           ),
           child: Column(
             children: [
@@ -278,19 +385,46 @@ class _SchoolProfileScreenState extends State<SchoolProfileScreen> {
                 padding: const EdgeInsets.all(16),
                 child: const Text(
                   'Term 1 results',
-                  style: TextStyle(color: Colors.white, fontWeight: FontWeight.w700, fontSize: 18),
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontWeight: FontWeight.w700,
+                    fontSize: 18,
+                  ),
                 ),
               ),
               Container(
                 width: double.infinity,
                 color: c.secondary,
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 10,
+                ),
                 child: const Row(
                   children: [
-                    Expanded(child: Text('Subject', style: TextStyle(color: Colors.white, fontWeight: FontWeight.w600))),
-                    Text('Total', style: TextStyle(color: Colors.white, fontWeight: FontWeight.w600)),
+                    Expanded(
+                      child: Text(
+                        'Subject',
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                    Text(
+                      'Total',
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
                     SizedBox(width: 24),
-                    Text('Grade', style: TextStyle(color: Colors.white, fontWeight: FontWeight.w600)),
+                    Text(
+                      'Grade',
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
                   ],
                 ),
               ),
@@ -302,12 +436,21 @@ class _SchoolProfileScreenState extends State<SchoolProfileScreen> {
                     const Text('89'),
                     const SizedBox(width: 24),
                     Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 4,
+                      ),
                       decoration: BoxDecoration(
                         color: c.accent,
                         borderRadius: BorderRadius.circular(999),
                       ),
-                      child: const Text('A1', style: TextStyle(fontWeight: FontWeight.w700, color: Colors.black87)),
+                      child: const Text(
+                        'A1',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w700,
+                          color: Colors.black87,
+                        ),
+                      ),
                     ),
                   ],
                 ),
@@ -331,77 +474,126 @@ class _SchoolProfileScreenState extends State<SchoolProfileScreen> {
   Widget build(BuildContext context) {
     final colours = _currentColours();
     return Scaffold(
-      appBar: AppBar(title: const Text('School profile')),
+      appBar: AppBar(
+        title: const Row(
+          children: [
+            CsLogo(height: 28),
+            SizedBox(width: 10),
+            Text('School profile'),
+          ],
+        ),
+      ),
       body: _schoolId == null
           ? Center(
               child: _error == null
                   ? const CircularProgressIndicator()
                   : Padding(
                       padding: const EdgeInsets.all(24),
-                      child: Text(_error!, style: const TextStyle(color: Colors.red)),
+                      child: Text(
+                        _error!,
+                        style: const TextStyle(color: Colors.red),
+                      ),
                     ),
             )
           : Center(
               child: ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 480),
                 child: ListView(
-                  padding: const EdgeInsets.all(24),
+                  padding: const EdgeInsets.fromLTRB(20, 16, 20, 32),
                   children: [
-                    Center(child: _logoBox()),
-                    const SizedBox(height: 12),
-                    Center(
-                      child: OutlinedButton.icon(
-                        onPressed: _busy ? null : _uploadLogo,
-                        icon: const Icon(Icons.upload),
-                        label: const Text('Upload school logo'),
+                    _panel(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Center(child: _logoBox()),
+                          const SizedBox(height: 16),
+                          PressScale(
+                            child: OutlinedButton.icon(
+                              onPressed: _busy ? null : _uploadLogo,
+                              icon: const Icon(Icons.upload_rounded),
+                              label: const Text('Upload school logo'),
+                            ),
+                          ),
+                          const SizedBox(height: 20),
+                          TextField(
+                            controller: _name,
+                            decoration: const InputDecoration(
+                              labelText: 'School name',
+                              prefixIcon: Icon(
+                                Icons.school_rounded,
+                                color: Brand.blue,
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                     const SizedBox(height: 24),
-                    TextField(
-                      controller: _name,
-                      decoration: const InputDecoration(labelText: 'School name'),
+                    _sectionTitle('Your colours'),
+                    _panel(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          _panelHeader(
+                            Icons.palette_rounded,
+                            Brand.lime,
+                            Brand.softGreen,
+                            'Pick three colours',
+                          ),
+                          const SizedBox(height: 10),
+                          const Text(
+                            'Main: headers and buttons. Second: table headings. Highlight: badges and accents.',
+                            style: TextStyle(fontSize: 13, color: Brand.muted),
+                          ),
+                          const SizedBox(height: 16),
+                          _colourField('Main colour', _primary),
+                          _colourField('Second colour', _secondary),
+                          _colourField('Highlight colour', _accent),
+                          PressScale(
+                            child: OutlinedButton.icon(
+                              onPressed: _busy ? null : _suggestFromLogo,
+                              icon: const Icon(Icons.auto_awesome_rounded),
+                              label: const Text('Suggest colours from logo'),
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          PressScale(
+                            child: OutlinedButton.icon(
+                              onPressed: _useBrandColours,
+                              icon: const Icon(Icons.color_lens_rounded),
+                              label: const Text('Use CornerStreams colours'),
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
                     const SizedBox(height: 24),
-                    const Text('Your colours', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
-                    const SizedBox(height: 4),
-                    const Text('Main: headers and buttons. Second: table headings. Highlight: badges and accents.'),
-                    const SizedBox(height: 16),
-                    _colourField('Main colour', _primary),
-                    _colourField('Second colour', _secondary),
-                    _colourField('Highlight colour', _accent),
-                    OutlinedButton(
-                      onPressed: _busy ? null : _suggestFromLogo,
-                      child: const Text('Suggest colours from logo'),
-                    ),
-                    const SizedBox(height: 8),
-                    OutlinedButton(
-                      onPressed: _useBrandColours,
-                      child: const Text('Use CornerStreams colours'),
-                    ),
+                    _sectionTitle('Preview'),
+                    _panel(child: _preview(colours)),
                     const SizedBox(height: 24),
-                    const Text('Preview', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
-                    const SizedBox(height: 12),
-                    _preview(colours),
-                    const SizedBox(height: 32),
-                    FilledButton(
-                      onPressed: _busy ? null : _save,
-                      child: const Text('Save'),
+                    PressScale(
+                      child: FilledButton.icon(
+                        onPressed: _busy ? null : _save,
+                        icon: const Icon(Icons.save_rounded),
+                        label: const Text('Save'),
+                      ),
                     ),
                     const SizedBox(height: 12),
-                    OutlinedButton(
-                      onPressed: _continue,
-                      child: const Text('Continue'),
+                    PressScale(
+                      child: OutlinedButton.icon(
+                        onPressed: _continue,
+                        icon: const Icon(Icons.arrow_forward_rounded),
+                        label: const Text('Continue'),
+                      ),
                     ),
                     if (_busy)
                       const Padding(
                         padding: EdgeInsets.only(top: 16),
                         child: Center(child: CircularProgressIndicator()),
                       ),
-                    if (_error != null)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 16),
-                        child: Text(_error!, style: const TextStyle(color: Colors.red)),
-                      ),
+                    if (_error != null) _messageBox(_error!),
                   ],
                 ),
               ),

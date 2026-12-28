@@ -9,6 +9,7 @@ class SchoolColours {
     required this.primary,
     required this.secondary,
     required this.accent,
+    s,
   });
 }
 

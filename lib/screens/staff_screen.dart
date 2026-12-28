@@ -1,0 +1,649 @@
+import 'dart:math';
+import 'dart:typed_data';
+
+import 'package:flutter/material.dart';
+import 'package:pdf/pdf.dart';
+import 'package:pdf/widgets.dart' as pw;
+import 'package:printing/printing.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+
+import '../theme/app_theme.dart';
+import '../widgets/press_effects.dart';
+import '../widgets/sign_out_button.dart';
+import 'assignments_screen.dart';
+
+const Map<String, String> _roleNames = {
+  'principal': 'Principal',
+  'vice_principal': 'Vice principal',
+  'class_teacher': 'Class teacher',
+  'subject_teacher': 'Subject teacher',
+};
+
+class StaffScreen extends StatefulWidget {
+  const StaffScreen({super.key});
+
+  @override
+  State<StaffScreen> createState() => _StaffScreenState();
+}
+
+class _StaffScreenState extends State<StaffScreen> {
+  final _staffId = TextEditingController();
+  final _fullName = TextEditingController();
+  String _role = 'subject_teacher';
+  List<Map<String, dynamic>> _staff = [];
+  Map<String, dynamic>? _school;
+  bool _busy = false;
+  String? _error;
+  String? _notice;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadSchool();
+    _loadStaff();
+  }
+
+  @override
+  void dispose() {
+    _staffId.dispose();
+    _fullName.dispose();
+    super.dispose();
+  }
+
+  Future<void> _loadSchool() async {
+    try {
+      final client = Supabase.instance.client;
+      final userId = client.auth.currentUser!.id;
+      final membership = await client
+          .from('school_members')
+          .select('school_id')
+          .eq('user_id', userId)
+          .single();
+      final school = await client
+          .from('schools')
+          .select('name, code, logo_path, primary_color, secondary_color')
+          .eq('id', membership['school_id'] as String)
+          .single();
+      if (mounted) setState(() => _school = school);
+    } catch (e) {
+      if (mounted) {
+        setState(() => _error = 'Could not load the school details: $e');
+      }
+    }
+  }
+
+  Future<void> _loadStaff() async {
+    try {
+      final rows = await Supabase.instance.client
+          .from('school_members')
+          .select('staff_id, full_name, role')
+          .not('staff_id', 'is', null)
+          .order('full_name');
+      if (!mounted) return;
+      setState(() => _staff = List<Map<String, dynamic>>.from(rows));
+    } catch (e) {
+      if (mounted) setState(() => _error = 'Could not load staff: $e');
+    }
+  }
+
+  // Gets a readable message from the server's answer.
+  String _errorText(Object e, String fallback) {
+    try {
+      final details = (e as dynamic).details;
+      if (details is Map && details['error'] != null) {
+        return '${details['error']}';
+      }
+      if (details != null) return '$details';
+    } catch (_) {}
+    return '$fallback $e';
+  }
+
+  // A login code without easy-to-mix-up letters and numbers.
+  String _newCode() {
+    const chars = 'abcdefghjkmnpqrstuvwxyz23456789';
+    final rng = Random.secure();
+    return List.generate(8, (_) => chars[rng.nextInt(chars.length)]).join();
+  }
+
+  PdfColor _pdfColor(String? hex, PdfColor fallback) {
+    if (hex == null) return fallback;
+    try {
+      return PdfColor.fromHex(hex);
+    } catch (_) {
+      return fallback;
+    }
+  }
+
+  Future<Uint8List?> _logoBytes(String? path) async {
+    if (path == null || path.isEmpty) return null;
+    try {
+      return await Supabase.instance.client.storage
+          .from('school-logos')
+          .download(path);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  pw.Widget _sheetRow(String label, String value, {bool big = false}) {
+    return pw.Padding(
+      padding: const pw.EdgeInsets.only(bottom: 10),
+      child: pw.Row(
+        crossAxisAlignment: pw.CrossAxisAlignment.start,
+        children: [
+          pw.SizedBox(
+            width: 110,
+            child: pw.Text(
+              label,
+              style: const pw.TextStyle(fontSize: 11, color: PdfColors.grey700),
+            ),
+          ),
+          pw.Expanded(
+            child: pw.Text(
+              value,
+              style: pw.TextStyle(
+                fontSize: big ? 20 : 13,
+                fontWeight: pw.FontWeight.bold,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<Uint8List> _buildSheet({
+    required String name,
+    required String staffId,
+    required String role,
+    required String code,
+  }) async {
+    final school = _school;
+    final primary = _pdfColor(
+      school?['primary_color'] as String?,
+      PdfColors.blue900,
+    );
+    final accent = _pdfColor(
+      school?['secondary_color'] as String?,
+      PdfColors.red700,
+    );
+    final logo = await _logoBytes(school?['logo_path'] as String?);
+    final schoolName = (school?['name'] ?? 'School') as String;
+    final schoolCode = (school?['code'] ?? '') as String;
+    final printedOn = DateTime.now().toString().split(' ').first;
+
+    final doc = pw.Document();
+    doc.addPage(
+      pw.Page(
+        pageFormat: PdfPageFormat.a5,
+        margin: const pw.EdgeInsets.all(24),
+        build: (context) => pw.Column(
+          crossAxisAlignment: pw.CrossAxisAlignment.start,
+          children: [
+            pw.Container(
+              width: double.infinity,
+              color: primary,
+              padding: const pw.EdgeInsets.all(16),
+              child: pw.Row(
+                children: [
+                  if (logo != null)
+                    pw.SizedBox(
+                      width: 48,
+                      height: 48,
+                      child: pw.Image(
+                        pw.MemoryImage(logo),
+                        fit: pw.BoxFit.contain,
+                      ),
+                    ),
+                  if (logo != null) pw.SizedBox(width: 12),
+                  pw.Expanded(
+                    child: pw.Text(
+                      schoolName,
+                      style: pw.TextStyle(
+                        color: PdfColors.white,
+                        fontSize: 18,
+                        fontWeight: pw.FontWeight.bold,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            pw.Container(height: 4, color: accent),
+            pw.SizedBox(height: 24),
+            pw.Text(
+              'Teacher login sheet',
+              style: pw.TextStyle(fontSize: 16, fontWeight: pw.FontWeight.bold),
+            ),
+            pw.SizedBox(height: 16),
+            _sheetRow('Teacher name', name),
+            _sheetRow('Role', _roleNames[role] ?? role),
+            _sheetRow('School code', schoolCode),
+            _sheetRow('Teacher ID', staffId),
+            _sheetRow('Login code', code, big: true),
+            pw.Spacer(),
+            pw.Text(
+              'Keep this sheet private. The login code is shown only once. Printed on $printedOn.',
+              style: const pw.TextStyle(fontSize: 9, color: PdfColors.grey700),
+            ),
+          ],
+        ),
+      ),
+    );
+    return doc.save();
+  }
+
+  Future<void> _printSheet({
+    required String name,
+    required String staffId,
+    required String role,
+    required String code,
+  }) async {
+    final bytes = await _buildSheet(
+      name: name,
+      staffId: staffId,
+      role: role,
+      code: code,
+    );
+    await Printing.layoutPdf(
+      onLayout: (_) async => bytes,
+      name: 'login-$staffId',
+    );
+  }
+
+  Future<void> _addStaff() async {
+    final staffId = _staffId.text.trim().toLowerCase();
+    final fullName = _fullName.text.trim();
+
+    if (staffId.isEmpty || fullName.isEmpty) {
+      setState(() => _error = 'Type the staff ID and full name.');
+      return;
+    }
+    final code = _newCode();
+
+    setState(() {
+      _busy = true;
+      _error = null;
+      _notice = null;
+    });
+    try {
+      await Supabase.instance.client.functions.invoke(
+        'create-staff',
+        body: {
+          'staffId': staffId,
+          'fullName': fullName,
+          'role': _role,
+          'loginCode': code,
+        },
+      );
+      _staffId.clear();
+      _fullName.clear();
+      await _loadStaff();
+      if (mounted) {
+        setState(
+          () => _notice =
+              '$fullName was added. The login code is on the sheet and is shown only once. If you cancel printing, use Reset code later.',
+        );
+      }
+      await _printSheet(
+        name: fullName,
+        staffId: staffId,
+        role: _role,
+        code: code,
+      );
+    } catch (e) {
+      if (mounted) {
+        setState(() => _error = _errorText(e, 'Could not add staff:'));
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _resetCode(Map<String, dynamic> s) async {
+    final name = '${s['full_name'] ?? ''}';
+    final staffId = '${s['staff_id']}';
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Reset login code?'),
+        content: Text(
+          '$name will get a new login code. The old code will stop working.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Reset'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true) return;
+
+    final code = _newCode();
+    setState(() {
+      _busy = true;
+      _error = null;
+      _notice = null;
+    });
+    try {
+      await Supabase.instance.client.functions.invoke(
+        'reset-staff-code',
+        body: {'staffId': staffId, 'newCode': code},
+      );
+      if (mounted) {
+        setState(
+          () => _notice =
+              'New login code made for $name. Print the new sheet now; the code is shown only once.',
+        );
+      }
+      await _printSheet(
+        name: name,
+        staffId: staffId,
+        role: '${s['role']}',
+        code: code,
+      );
+    } catch (e) {
+      if (mounted) {
+        setState(() => _error = _errorText(e, 'Could not reset the code:'));
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  void _continue() {
+    Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => const AssignmentsScreen()),
+    );
+  }
+
+  Widget _panel({required Widget child}) {
+    return Container(
+      padding: const EdgeInsets.all(24),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(color: Brand.line),
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x14000000),
+            blurRadius: 24,
+            offset: Offset(0, 8),
+          ),
+        ],
+      ),
+      child: child,
+    );
+  }
+
+  Widget _panelHeader(
+    IconData icon,
+    Color colour,
+    Color background,
+    String title,
+  ) {
+    return Row(
+      children: [
+        Container(
+          padding: const EdgeInsets.all(10),
+          decoration: BoxDecoration(
+            color: background,
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: Icon(icon, color: colour),
+        ),
+        const SizedBox(width: 12),
+        Text(
+          title,
+          style: const TextStyle(
+            fontSize: 20,
+            fontWeight: FontWeight.w700,
+            color: Brand.navy,
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _sectionTitle(String text) {
+    return Padding(
+      padding: const EdgeInsets.only(top: 8, bottom: 12),
+      child: Text(
+        text,
+        style: const TextStyle(
+          fontSize: 18,
+          fontWeight: FontWeight.w700,
+          color: Brand.navy,
+        ),
+      ),
+    );
+  }
+
+  Widget _infoBox(String text) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: Brand.softBlue,
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Text(
+        text,
+        style: const TextStyle(fontSize: 14, color: Brand.navy),
+      ),
+    );
+  }
+
+  Widget _messageBox(String text, {required bool success}) {
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.only(top: 16),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: success ? Brand.softGreen : const Color(0xFFFDECEC),
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Text(
+        text,
+        style: TextStyle(
+          fontSize: 14,
+          color: success ? Brand.green : Colors.red.shade700,
+        ),
+      ),
+    );
+  }
+
+  Widget _staffCard(Map<String, dynamic> s, int index) {
+    final useBlue = index.isEven;
+    final colour = useBlue ? Brand.blue : Brand.green;
+    final background = useBlue ? Brand.softBlue : Brand.softGreen;
+    final shape = RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(18),
+      side: const BorderSide(color: Brand.line),
+    );
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: PressScale(
+        child: Material(
+          color: Colors.white,
+          shape: shape,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(14, 14, 14, 14),
+            child: Row(
+              children: [
+                Container(
+                  width: 44,
+                  height: 44,
+                  decoration: BoxDecoration(
+                    color: background,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Icon(Icons.person_rounded, color: colour),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '${s['full_name'] ?? ''}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w700,
+                          color: Brand.navy,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        '${s['staff_id']} · ${_roleNames[s['role']] ?? s['role']}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 12,
+                          color: Brand.muted,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+                FilledButton(
+                  onPressed: _busy ? null : () => _resetCode(s),
+                  style: FilledButton.styleFrom(
+                    backgroundColor: Brand.softBlue,
+                    foregroundColor: Brand.blue,
+                    elevation: 0,
+                    minimumSize: Size.zero,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    shape: const StadiumBorder(),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 10,
+                    ),
+                    textStyle: const TextStyle(
+                      fontWeight: FontWeight.w700,
+                      fontSize: 13,
+                    ),
+                  ),
+                  child: const Text('Reset code'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Row(
+          children: [CsLogo(height: 28), SizedBox(width: 10), Text('Staff')],
+        ),
+        actions: [signOutButton(context)],
+      ),
+      body: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 480),
+          child: ListView(
+            padding: const EdgeInsets.fromLTRB(20, 16, 20, 32),
+            children: [
+              _panel(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    _panelHeader(
+                      Icons.badge_rounded,
+                      Brand.blue,
+                      Brand.softBlue,
+                      'Add a teacher',
+                    ),
+                    const SizedBox(height: 20),
+                    TextField(
+                      controller: _staffId,
+                      decoration: const InputDecoration(
+                        labelText: 'Staff ID, e.g. T001',
+                        prefixIcon: Icon(Icons.tag_rounded, color: Brand.blue),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: _fullName,
+                      decoration: const InputDecoration(
+                        labelText: 'Full name',
+                        prefixIcon: Icon(
+                          Icons.person_rounded,
+                          color: Brand.green,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    DropdownButtonFormField<String>(
+                      initialValue: _role,
+                      decoration: const InputDecoration(
+                        labelText: 'Role',
+                        prefixIcon: Icon(Icons.work_rounded, color: Brand.lime),
+                      ),
+                      items: [
+                        for (final entry in _roleNames.entries)
+                          DropdownMenuItem(
+                            value: entry.key,
+                            child: Text(entry.value),
+                          ),
+                      ],
+                      onChanged: (value) {
+                        if (value != null) setState(() => _role = value);
+                      },
+                    ),
+                    const SizedBox(height: 12),
+                    _infoBox(
+                      'A login code is made for the teacher and printed on a login sheet.',
+                    ),
+                    const SizedBox(height: 20),
+                    PressScale(
+                      child: FilledButton.icon(
+                        onPressed: _busy ? null : _addStaff,
+                        icon: const Icon(Icons.person_add_rounded),
+                        label: const Text('Add staff member'),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 24),
+              _sectionTitle('Staff list (${_staff.length})'),
+              if (_staff.isEmpty) _infoBox('No staff added yet.'),
+              for (var i = 0; i < _staff.length; i++) _staffCard(_staff[i], i),
+              const SizedBox(height: 24),
+              PressScale(
+                child: OutlinedButton.icon(
+                  onPressed: _continue,
+                  icon: const Icon(Icons.arrow_forward_rounded),
+                  label: const Text('Continue'),
+                ),
+              ),
+              if (_busy)
+                const Padding(
+                  padding: EdgeInsets.only(top: 16),
+                  child: Center(child: CircularProgressIndicator()),
+                ),
+              if (_notice != null) _messageBox(_notice!, success: true),
+              if (_error != null) _messageBox(_error!, success: false),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}

@@ -1,6 +1,8 @@
 import 'dart:typed_data';
 import 'dart:ui' as ui;
+
 import 'package:flutter/material.dart';
+
 import 'school_colours.dart';
 
 const _brand = SchoolColours(
@@ -37,7 +39,9 @@ Future<SchoolColours> suggestFromLogo(Uint8List bytes) async {
       ((entry.key >> 8) & 0xFF) * 32 + 16,
       (entry.key & 0xFF) * 32 + 16,
     ];
-    if (picks.any((p) => _distanceSquared(p, rgb) < 6400)) continue; // too similar
+    if (picks.any((p) => _distanceSquared(p, rgb) < 6400)) {
+      continue; // too similar
+    }
     picks.add(rgb);
     if (picks.length == 3) break;
   }
@@ -45,8 +49,12 @@ Future<SchoolColours> suggestFromLogo(Uint8List bytes) async {
   Color toColour(List<int> rgb) => Color.fromARGB(255, rgb[0], rgb[1], rgb[2]);
 
   return SchoolColours(
-    primary: makeReadable(picks.isNotEmpty ? toColour(picks[0]) : _brand.primary),
-    secondary: makeReadable(picks.length > 1 ? toColour(picks[1]) : _brand.secondary),
+    primary: makeReadable(
+      picks.isNotEmpty ? toColour(picks[0]) : _brand.primary,
+    ),
+    secondary: makeReadable(
+      picks.length > 1 ? toColour(picks[1]) : _brand.secondary,
+    ),
     accent: picks.length > 2 ? toColour(picks[2]) : _brand.accent,
   );
 }

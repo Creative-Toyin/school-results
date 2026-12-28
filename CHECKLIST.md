@@ -25,6 +25,9 @@ How to read this list:
 - [x] Class teacher drafts comments, principal approves (complete)
 - [x] Colour columns on schools (complete)
 - [x] Logo storage and rules (complete)
+- [x] Class levels: Primary School Education, JSS, SSS (verified)
+- [x] Subjects linked to one class each (verified)
+- [x] Grade bands table, set per level and per school (verified)
 - [ ] Audit log: a row for every score and comment change
 - [ ] Publish and lock results (edge function)
 - [ ] Printed result PDF with QR code (edge function)
@@ -42,22 +45,33 @@ How to read this list:
 - [x] Teacher sign-in with school code, teacher ID and login code (verified)
 - [x] Admin sign-in (verified)
 - [x] Home screen after sign-in (verified)
-- [ ] Sign out tested
+- [x] Sign out testeds
 - [ ] Each role sees its own screens
 
 ### School setup (onboarding)
-- [ ] Register a school from the app (BUG: app gets 404; the server works)
+- [x] Register a school from the app (verified)
 - [x] School name and colours saved (verified)
 - [x] Colours: hex codes, live preview, readability check (verified)
 - [x] Logo upload (verified)
 - [x] Suggest colours from logo (verified)
-- [ ] Logo and colours still there after restart
-- [ ] Classes, with a class teacher for each
-- [ ] Subjects, with the exam split (must add up to 80)
-- [ ] Teacher accounts, assigned to subjects (needs a server function)
-- [ ] Grade bands: Smith Care default, school can change
+- [x] Logo and colours still there after restart
+- [x] Classes with a name and a level: Primary School Education, JSS, SSS (verified)
+- [x] Subjects for each class (verified)
+  - [x] Add a subject with its exam split, 0 for no practical (verified)
+  - [x] Choose from the NERDC list, and add your own subjects (verified)
+  - [x] Download the Excel template for one level, with only saved subjects (verified)
+  - [x] Upload the filled template: strict, through a secure server function
+  - [x] Edit a subject's split (blocked once it has scores)
+  - [ ] Subjects with scores are locked
+- [ ] Teacher accounts, assigned to classes and subjects (needs a server function)
+- [x] Grade bands for each level, set by the school (verified)
 - [ ] Comment bank: remarks for each grade band
+- [ ] Admin note and "I agree" tick before publishing
 - [ ] Finish setup and go to Home
+
+### Main dashboard
+- [ ] Edit classes from the dashboard
+- [ ] Edit subjects from the dashboard
 
 ### Teacher screens
 - [ ] Pick a class and subject
@@ -85,3 +99,7 @@ How to read this list:
 - [ ] PRD and TRD
 - [ ] Final visual design
 - [ ] Real testimonials and contact email on the landing page
+- [ ] Privacy page statement on subject lists and uploads (with the landing page)
+- [ ] Student language choice: each student picks one language
+- [ ] Class dashboard: half-term and full-term reports, students ranked by a school-chosen basis
+- [ ] Analysis screen: whole-class and student min and max, with queries and metrics
