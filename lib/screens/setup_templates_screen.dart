@@ -2,15 +2,8 @@ import 'package:flutter/material.dart';
 
 import '../theme/app_theme.dart';
 import '../widgets/press_effects.dart';
-
-const List<String> _readFirst = [
-  'Fill in the sheets in this order: Classes, Subjects, Staff, Assignments, Students, Grade bands.',
-  'Do not change the column headings, and do not change the ID columns at the end of each sheet.',
-  'If one teacher has more than one role, add one row for each role, using the same Teacher ID.',
-  'Use the Role list on the Staff sheet. SME means Subject Matter Expert: the teacher who checks results before they are published.',
-  'Every row is checked when you upload. If one row is wrong, the upload stops and tells you which row.',
-  'If your school adds a new role, download the Staff sheet again so the Role list is up to date.',
-];
+import 'setup_read_first.dart';
+import 'staff_screen.dart';
 
 const List<String> _sections = [
   'Classes',
@@ -31,6 +24,13 @@ class SetupTemplatesScreen extends StatefulWidget {
 class _SetupTemplatesScreenState extends State<SetupTemplatesScreen> {
   bool _agreed = false;
   bool _continued = false;
+
+  void _openStaff() {
+    Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => const StaffScreen()),
+    );
+  }
 
   void _soon(String name) {
     ScaffoldMessenger.of(context).showSnackBar(
@@ -67,7 +67,7 @@ class _SetupTemplatesScreenState extends State<SetupTemplatesScreen> {
                 ),
               ),
               const SizedBox(height: 12),
-              for (final line in _readFirst)
+              for (final line in setupReadFirst)
                 Padding(
                   padding: const EdgeInsets.only(bottom: 10),
                   child: Text(
@@ -127,7 +127,7 @@ class _SetupTemplatesScreenState extends State<SetupTemplatesScreen> {
                   padding: const EdgeInsets.only(bottom: 8),
                   child: PressScale(
                     child: OutlinedButton.icon(
-                      onPressed: () => _soon(name),
+                      onPressed: () => name == 'Staff' ? _openStaff() : _soon(name),
                       icon: const Icon(Icons.file_download_rounded),
                       label: Text('$name template'),
                     ),

@@ -1,6 +1,9 @@
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'package:excel/excel.dart' hide Border;
+import 'package:file_picker/file_picker.dart';
+import 'package:file_saver/file_saver.dart';
 import 'package:flutter/material.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
@@ -11,6 +14,7 @@ import '../theme/app_theme.dart';
 import '../widgets/press_effects.dart';
 import '../widgets/sign_out_button.dart';
 import 'assignments_screen.dart';
+import 'setup_read_first.dart';
 
 const Map<String, String> _roleNames = {
   'principal': 'Principal',
@@ -18,6 +22,26 @@ const Map<String, String> _roleNames = {
   'class_teacher': 'Class teacher',
   'subject_teacher': 'Subject teacher',
 };
+
+const List<String> _staffSheetHeaders = ['Staff ID', 'Full name', 'Role'];
+
+const List<String> _staffSheetHelp = [
+  'How to fill the Staff sheet',
+  '1. Type one teacher on each row: Staff ID, Full name and Role.',
+  '2. Staff ID is the teacher ID, for example T001.',
+  '3. Role: pick one of the words listed on the Roles sheet.',
+  '4. Do not change the heading row.',
+  '5. Upload is all or nothing. If one row is wrong, no teacher is added.',
+];
+
+String _cellText(Data? cell) {
+  final value = cell?.value;
+  if (value == null) return '';
+  return value.toString().trim();
+}
+
+String _at(List<String> values, int index) =>
+    index < values.length ? values[index] : '';
 
 class StaffScreen extends StatefulWidget {
   const StaffScreen({super.key});
@@ -35,6 +59,7 @@ class _StaffScreenState extends State<StaffScreen> {
   bool _busy = false;
   String? _error;
   String? _notice;
+  bool _readAgreed = false;
 
   @override
   void initState() {
@@ -356,6 +381,221 @@ class _StaffScreenState extends State<StaffScreen> {
     }
   }
 
+  String _roleLabel(String key) => _roleNames[key] ?? key;
+
+  String? _roleKey(String label) {
+    final wanted = label.trim().toLowerCase();
+    for (final e in _roleNames.entries) {
+      if (e.value.toLowerCase() == wanted) return e.key;
+    }
+    return null;
+  }
+
+  String _uploadErrorText(Object e) {
+    try {
+      final details = (e as dynamic).details;
+      if (details is Map && details['problems'] is List) {
+        final list = (details['problems'] as List).map((p) => '$p').join('\n');
+        return 'Nothing was saved.\n$list';
+      }
+    } catch (_) {}
+    return _errorText(e, 'Nothing was saved.');
+  }
+
+  Future<void> _downloadStaffSheet() async {
+    setState(() {
+      _busy = true;
+      _error = null;
+      _notice = null;
+    });
+    try {
+      final excel = Excel.createExcel();
+      final sheet = excel['Staff'];
+      sheet.appendRow([for (final h in _staffSheetHeaders) TextCellValue(h)]);
+      final roles = excel['Roles'];
+      roles.appendRow([TextCellValue('Role')]);
+      for (final label in _roleNames.values) {
+        roles.appendRow([TextCellValue(label)]);
+      }
+      final help = excel['How to fill'];
+      for (final line in _staffSheetHelp) {
+        help.appendRow([TextCellValue(line)]);
+      }
+      if (excel.tables.containsKey('Sheet1')) {
+        excel.delete('Sheet1');
+      }
+      final bytes = excel.save();
+      if (bytes == null) throw 'The sheet could not be made.';
+      await FileSaver.instance.saveFile(
+        name: 'staff_sheet',
+        bytes: Uint8List.fromList(bytes),
+        fileExtension: 'xlsx',
+        mimeType: MimeType.other,
+      );
+      if (mounted) {
+        setState(
+          () => _notice = 'Sheet downloaded. Fill it in, then upload it.',
+        );
+      }
+    } catch (e) {
+      if (mounted) setState(() => _error = 'Could not download the sheet: $e');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _uploadStaffSheet() async {
+    final file = await FilePicker.pickFile();
+    if (file == null) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+      _notice = null;
+    });
+    try {
+      final bytes = await file.readAsBytes();
+      final excel = Excel.decodeBytes(bytes);
+      final sheet = excel.tables['Staff'];
+      if (sheet == null) {
+        throw 'The file has no Staff sheet. Use the sheet from the download button.';
+      }
+      final rows = sheet.rows;
+      if (rows.isEmpty) throw 'The Staff sheet is empty.';
+      final headers = rows.first.map(_cellText).toList();
+      for (var i = 0; i < _staffSheetHeaders.length; i++) {
+        if (_at(headers, i).toLowerCase() !=
+            _staffSheetHeaders[i].toLowerCase()) {
+          throw 'The column headings do not match the Staff sheet. Download a new sheet.';
+        }
+      }
+      final payload = <Map<String, dynamic>>[];
+      final people = <Map<String, String>>[];
+      for (final row in rows.skip(1)) {
+        final v = row.map(_cellText).toList();
+        if (v.every((c) => c.isEmpty)) continue;
+        final code = _newCode();
+        final roleKey = _roleKey(_at(v, 2));
+        payload.add({
+          'staffId': _at(v, 0),
+          'fullName': _at(v, 1),
+          'role': roleKey ?? _at(v, 2),
+          'loginCode': code,
+        });
+        people.add({
+          'name': _at(v, 1),
+          'id': _at(v, 0).toLowerCase(),
+          'role': _at(v, 2),
+          'code': code,
+        });
+      }
+      if (payload.isEmpty) {
+        throw 'No row has data, so nothing was saved. Fill in at least one teacher.';
+      }
+      final response = await Supabase.instance.client.functions.invoke(
+        'create-staff-batch',
+        body: {'rows': payload},
+      );
+      final created = response.data is Map ? response.data['created'] : null;
+      await _loadStaff();
+      if (mounted) {
+        setState(
+          () => _notice = '${created ?? people.length} staff members were added.',
+        );
+        await _showCodes(people);
+      }
+    } catch (e) {
+      if (mounted) setState(() => _error = _uploadErrorText(e));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _showCodes(List<Map<String, String>> people) async {
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Login codes'),
+        content: SizedBox(
+          width: 420,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Text(
+                'Print or write these down now. The codes are shown only once.',
+              ),
+              const SizedBox(height: 12),
+              Flexible(
+                child: ListView(
+                  shrinkWrap: true,
+                  children: [
+                    for (final p in people)
+                      ListTile(
+                        dense: true,
+                        title: Text(p['name'] ?? ''),
+                        subtitle: Text(
+                          '${p['id']} · ${_roleLabel(p['role'] ?? '')}',
+                        ),
+                        trailing: SelectableText(
+                          p['code'] ?? '',
+                          style: const TextStyle(fontWeight: FontWeight.w800),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton.icon(
+            onPressed: () => _printCodes(people),
+            icon: const Icon(Icons.print_rounded),
+            label: const Text('Print'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Done'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _printCodes(List<Map<String, String>> people) async {
+    final doc = pw.Document();
+    doc.addPage(
+      pw.MultiPage(
+        build: (_) => [
+          pw.Text(
+            'Staff login codes',
+            style: pw.TextStyle(
+              fontSize: 18,
+              fontWeight: pw.FontWeight.bold,
+            ),
+          ),
+          pw.SizedBox(height: 12),
+          pw.TableHelper.fromTextArray(
+            headers: ['Full name', 'Teacher ID', 'Role', 'Login code'],
+            data: [
+              for (final p in people)
+                [
+                  p['name'] ?? '',
+                  p['id'] ?? '',
+                  _roleLabel(p['role'] ?? ''),
+                  p['code'] ?? '',
+                ],
+            ],
+          ),
+        ],
+      ),
+    );
+    await Printing.layoutPdf(
+      onLayout: (_) async => doc.save(),
+      name: 'staff-login-codes',
+    );
+  }
+
   void _continue() {
     Navigator.push(
       context,
@@ -616,6 +856,67 @@ class _StaffScreenState extends State<StaffScreen> {
                         onPressed: _busy ? null : _addStaff,
                         icon: const Icon(Icons.person_add_rounded),
                         label: const Text('Add staff member'),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              _panel(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    _panelHeader(
+                      Icons.table_chart_rounded,
+                      Brand.green,
+                      Brand.softGreen,
+                      'Add many teachers (Excel)',
+                    ),
+                    const SizedBox(height: 16),
+                    for (final line in setupReadFirst)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 8),
+                        child: Text(
+                          '• $line',
+                          style: const TextStyle(
+                            fontSize: 14,
+                            color: Brand.navy,
+                          ),
+                        ),
+                      ),
+                    CheckboxListTile(
+                      contentPadding: EdgeInsets.zero,
+                      controlAffinity: ListTileControlAffinity.leading,
+                      value: _readAgreed,
+                      onChanged: _busy
+                          ? null
+                          : (v) => setState(() => _readAgreed = v ?? false),
+                      title: const Text(
+                        'I have read this',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w700,
+                          color: Brand.navy,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    PressScale(
+                      child: OutlinedButton.icon(
+                        onPressed: _busy || !_readAgreed
+                            ? null
+                            : _downloadStaffSheet,
+                        icon: const Icon(Icons.file_download_rounded),
+                        label: const Text('Download staff sheet'),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    PressScale(
+                      child: FilledButton.icon(
+                        onPressed: _busy || !_readAgreed
+                            ? null
+                            : _uploadStaffSheet,
+                        icon: const Icon(Icons.file_upload_rounded),
+                        label: const Text('Upload filled sheet'),
                       ),
                     ),
                   ],
