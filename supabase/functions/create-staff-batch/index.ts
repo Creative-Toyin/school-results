@@ -30,6 +30,11 @@ function json(body: unknown, status = 200) {
   });
 }
 
+// Names compare without case, extra spaces or the order of spaces.
+function normName(name: unknown) {
+  return String(name ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
 // Same rule the app uses to sign a teacher in.
 function teacherEmail(schoolCode: string, staffId: string) {
   return `${staffId.trim().toLowerCase()}@${schoolCode.trim().toLowerCase()}.cornerstreams.app`;
@@ -161,6 +166,33 @@ Deno.serve(async (req) => {
 
   if (problems.length > 0) {
     return json({ error: 'Nothing was saved.', problems }, 400);
+  }
+
+  // 2b. Same names: stop and list them, unless the admin confirmed they are different people.
+  if (body?.confirmSameNames !== true) {
+    const { data: staffNow, error: nameErr } = await admin
+      .from('school_members')
+      .select('staff_id, full_name, role')
+      .eq('school_id', schoolId);
+    if (nameErr) {
+      return json({ error: 'Nothing was saved.', problems: ['Could not check existing names.'] }, 500);
+    }
+    const duplicates: { row: number; name: string; matches: string[] }[] = [];
+    for (const r of rows) {
+      const key = normName(r.fullName);
+      const existing = (staffNow ?? [])
+        .filter((e) => normName(e.full_name) === key)
+        .map((e) => `${e.staff_id} (${e.role})`);
+      const earlier = rows
+        .filter((o) => o.row < r.row && normName(o.fullName) === key)
+        .map((o) => `row ${o.row} in this list`);
+      if (existing.length > 0 || earlier.length > 0) {
+        duplicates.push({ row: r.row, name: r.fullName, matches: [...existing, ...earlier] });
+      }
+    }
+    if (duplicates.length > 0) {
+      return json({ error: 'Same names found. Nothing was saved yet.', duplicates }, 409);
+    }
   }
 
   // 3. Fill in blank Teacher IDs: school code, then T, then 01, 02, 03 ...

@@ -454,6 +454,70 @@ class _StaffScreenState extends State<StaffScreen> {
     }
   }
 
+  Future<dynamic> _sendBatch(
+    List<Map<String, dynamic>> payload, {
+    required bool confirmed,
+  }) {
+    return Supabase.instance.client.functions.invoke(
+      'create-staff-batch',
+      body: {'rows': payload, 'confirmSameNames': confirmed},
+    );
+  }
+
+  Future<bool> _confirmSameNames(List duplicates) async {
+    final result = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Same names found'),
+        content: SizedBox(
+          width: 420,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'These names are already in your school or appear twice in this list. Nothing has been saved yet.',
+              ),
+              const SizedBox(height: 12),
+              Flexible(
+                child: ListView(
+                  shrinkWrap: true,
+                  children: [
+                    for (final d in duplicates)
+                      if (d is Map)
+                        ListTile(
+                          dense: true,
+                          title: Text('Row ${d['row']}: ${d['name']}'),
+                          subtitle: Text(
+                            'Matches: ${(d['matches'] as List? ?? []).join(', ')}',
+                          ),
+                        ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 12),
+              const Text(
+                'If these are different people, tap "Different people, continue". Otherwise tap Cancel and change the names.',
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Different people, continue'),
+          ),
+        ],
+      ),
+    );
+    return result ?? false;
+  }
+
   Future<void> _uploadStaffSheet() async {
     final file = await FilePicker.pickFile();
     if (file == null) return;
@@ -501,10 +565,24 @@ class _StaffScreenState extends State<StaffScreen> {
       if (payload.isEmpty) {
         throw 'No row has data, so nothing was saved. Fill in at least one teacher.';
       }
-      final response = await Supabase.instance.client.functions.invoke(
-        'create-staff-batch',
-        body: {'rows': payload},
-      );
+      dynamic response;
+      try {
+        response = await _sendBatch(payload, confirmed: false);
+      } on FunctionException catch (e) {
+        final details = e.details;
+        if (e.status == 409 && details is Map && details['duplicates'] is List) {
+          final ok = await _confirmSameNames(details['duplicates'] as List);
+          if (!ok) {
+            if (mounted) {
+              setState(() => _error = 'Nothing was saved. Change the names, then upload again.');
+            }
+            return;
+          }
+          response = await _sendBatch(payload, confirmed: true);
+        } else {
+          rethrow;
+        }
+      }
       final created = response.data is Map ? response.data['created'] : null;
       final ids = response.data is Map ? response.data['staffIds'] : null;
       if (ids is List && ids.length == people.length) {
