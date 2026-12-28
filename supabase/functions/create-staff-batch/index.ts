@@ -1,5 +1,6 @@
 // Creates many staff logins in one go, all or nothing.
 // Every row is checked first. If any row fails, nothing is kept.
+// A blank Staff ID is filled in from the school code: SSST01, SSST02 ...
 
 import { createClient } from 'npm:@supabase/supabase-js@2';
 
@@ -11,6 +12,7 @@ const corsHeaders = {
 
 const ROLES = ['principal', 'vice_principal', 'class_teacher', 'subject_teacher'];
 const MAX_ROWS = 500;
+const ID_PATTERN = /^[a-z0-9]{2,20}$/;
 
 type Row = {
   staffId: string;
@@ -18,6 +20,7 @@ type Row = {
   role: string;
   loginCode: string;
   row: number;
+  auto: boolean;
 };
 
 function json(body: unknown, status = 200) {
@@ -105,12 +108,13 @@ Deno.serve(async (req) => {
 
   rawRows.forEach((r, i) => {
     const row = i + 1;
-    const staffId = String(r?.staffId ?? '').trim().toLowerCase();
+    const typedId = String(r?.staffId ?? '').trim().toLowerCase();
     const fullName = String(r?.fullName ?? '').trim();
     const role = String(r?.role ?? '').trim();
     const loginCode = String(r?.loginCode ?? '');
+    const auto = typedId === '';
 
-    if (!/^[a-z0-9]{2,20}$/.test(staffId)) {
+    if (!auto && !ID_PATTERN.test(typedId)) {
       problems.push(`Row ${row}: Teacher ID must be 2 to 20 letters or numbers.`);
     }
     if (fullName.length < 2) {
@@ -122,26 +126,26 @@ Deno.serve(async (req) => {
     if (loginCode.length < 6) {
       problems.push(`Row ${row}: The login code must be at least 6 characters.`);
     }
-    if (staffId) {
-      if (seen.has(staffId)) {
+    if (!auto) {
+      if (seen.has(typedId)) {
         problems.push(
-          `Row ${row}: Teacher ID "${staffId}" is already used on row ${seen.get(staffId)}.`,
+          `Row ${row}: Teacher ID "${typedId}" is already used on row ${seen.get(typedId)}.`,
         );
       } else {
-        seen.set(staffId, row);
+        seen.set(typedId, row);
       }
     }
-    rows.push({ staffId, fullName, role, loginCode, row });
+    rows.push({ staffId: typedId, fullName, role, loginCode, row, auto });
   });
 
-  // 2. Check no Teacher ID is already used in this school.
-  const ids = [...seen.keys()];
-  if (ids.length > 0) {
+  // 2. Check typed Teacher IDs are not already used in this school.
+  const typedIds = [...seen.keys()];
+  if (typedIds.length > 0) {
     const { data: existing, error: exErr } = await admin
       .from('school_members')
       .select('staff_id')
       .eq('school_id', schoolId)
-      .in('staff_id', ids);
+      .in('staff_id', typedIds);
     if (exErr) {
       return json({ error: 'Nothing was saved.', problems: ['Could not check existing Teacher IDs.'] }, 500);
     }
@@ -154,7 +158,37 @@ Deno.serve(async (req) => {
     return json({ error: 'Nothing was saved.', problems }, 400);
   }
 
-  // 3. Create the logins one by one. If any step fails, remove the ones already made.
+  // 3. Fill in blank Teacher IDs: school code, then T, then 01, 02, 03 ...
+  //    Numbers already in use in this school, or typed in this list, are skipped.
+  const prefix = `${school.code.trim().toLowerCase()}t`;
+  const { data: samePrefix, error: prefErr } = await admin
+    .from('school_members')
+    .select('staff_id')
+    .eq('school_id', schoolId)
+    .like('staff_id', `${prefix}%`);
+  if (prefErr) {
+    return json({ error: 'Nothing was saved.', problems: ['Could not read existing Teacher IDs.'] }, 500);
+  }
+  const used = new Set<string>([
+    ...seen.keys(),
+    ...(samePrefix ?? []).map((e) => String(e.staff_id)),
+  ]);
+  let next = 1;
+  for (const r of rows) {
+    if (!r.auto) continue;
+    let id: string;
+    do {
+      id = `${prefix}${String(next).padStart(2, '0')}`;
+      next++;
+    } while (used.has(id));
+    if (!ID_PATTERN.test(id)) {
+      return json({ error: 'Nothing was saved.', problems: ['The school code is too long to make Teacher IDs.'] }, 400);
+    }
+    used.add(id);
+    r.staffId = id;
+  }
+
+  // 4. Create the logins one by one. If any step fails, remove the ones already made.
   const createdUserIds: string[] = [];
   try {
     const memberRows: Record<string, string>[] = [];
@@ -179,7 +213,7 @@ Deno.serve(async (req) => {
       });
     }
 
-    // 4. Save every staff member in one step.
+    // 5. Save every staff member in one step.
     const { error: insErr } = await admin.from('school_members').insert(memberRows);
     if (insErr) {
       throw new Error(`Could not save the staff list. ${insErr.message}`);

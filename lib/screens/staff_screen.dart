@@ -15,6 +15,7 @@ import '../widgets/press_effects.dart';
 import '../widgets/sign_out_button.dart';
 import 'assignments_screen.dart';
 import 'setup_read_first.dart';
+import 'xlsx_dropdown.dart';
 
 const Map<String, String> _roleNames = {
   'principal': 'Principal',
@@ -28,7 +29,7 @@ const List<String> _staffSheetHeaders = ['Staff ID', 'Full name', 'Role'];
 const List<String> _staffSheetHelp = [
   'How to fill the Staff sheet',
   '1. Type one teacher on each row: Staff ID, Full name and Role.',
-  '2. Staff ID is the teacher ID, for example T001.',
+  '2. Staff ID: leave it blank. The system fills it in, for example SSST01. Type an ID only if you want to choose it for a new teacher.',
   '3. Role: pick one of the words listed on the Roles sheet.',
   '4. Do not change the heading row.',
   '5. Upload is all or nothing. If one row is wrong, no teacher is added.',
@@ -424,11 +425,20 @@ class _StaffScreenState extends State<StaffScreen> {
       if (excel.tables.containsKey('Sheet1')) {
         excel.delete('Sheet1');
       }
-      final bytes = excel.save();
-      if (bytes == null) throw 'The sheet could not be made.';
+      final saved = excel.save();
+      if (saved == null) throw 'The sheet could not be made.';
+      final bytes = addDropdown(
+        xlsx: Uint8List.fromList(saved),
+        sheetName: 'Staff',
+        column: 'C',
+        firstRow: 2,
+        lastRow: 500,
+        listSheet: 'Roles',
+        listLastRow: 1 + _roleNames.length,
+      );
       await FileSaver.instance.saveFile(
         name: 'staff_sheet',
-        bytes: Uint8List.fromList(bytes),
+        bytes: bytes,
         fileExtension: 'xlsx',
         mimeType: MimeType.other,
       );
@@ -496,6 +506,12 @@ class _StaffScreenState extends State<StaffScreen> {
         body: {'rows': payload},
       );
       final created = response.data is Map ? response.data['created'] : null;
+      final ids = response.data is Map ? response.data['staffIds'] : null;
+      if (ids is List && ids.length == people.length) {
+        for (var i = 0; i < people.length; i++) {
+          people[i]['id'] = '${ids[i]}';
+        }
+      }
       await _loadStaff();
       if (mounted) {
         setState(
