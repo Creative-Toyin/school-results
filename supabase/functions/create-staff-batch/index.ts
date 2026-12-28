@@ -57,7 +57,12 @@ Deno.serve(async (req) => {
     auth: { persistSession: false, autoRefreshToken: false },
   });
 
-  const { data: userData, error: userErr } = await caller.auth.getUser();
+  // Pass the sign-in token in directly, as create-staff does.
+  const token = authHeader.replace('Bearer ', '');
+  if (!token) {
+    return json({ error: 'Please sign in again.' }, 401);
+  }
+  const { data: userData, error: userErr } = await caller.auth.getUser(token);
   if (userErr || !userData.user) {
     return json({ error: 'Please sign in again.' }, 401);
   }
