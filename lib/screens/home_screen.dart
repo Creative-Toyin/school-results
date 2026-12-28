@@ -13,6 +13,7 @@ import 'school_profile_screen.dart';
 import 'staff_screen.dart';
 import 'students_screen.dart';
 import 'subjects_screen.dart';
+import 'setup_templates_screen.dart';
 import '../teacher_score_screen.dart';
 import '../principal_review_screen.dart';
 import '../vetting_screen.dart';
@@ -492,6 +493,17 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
           icon: const Icon(Icons.event_note_rounded),
           label: const Text('Terms and reports'),
+        ),
+      ),
+      const SizedBox(height: 12),
+      PressScale(
+        child: OutlinedButton.icon(
+          onPressed: () => Navigator.push(
+            context,
+            MaterialPageRoute(builder: (_) => const SetupTemplatesScreen()),
+          ),
+          icon: const Icon(Icons.file_download_rounded),
+          label: const Text('Setup templates (Excel)'),
         ),
       ),
       const SizedBox(height: 12),
