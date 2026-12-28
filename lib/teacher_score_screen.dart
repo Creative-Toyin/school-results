@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import 'teacher_score_service.dart';
 import 'teacher_report_screen.dart';
+import 'teacher_excel_screen.dart';
 
 const _navy = Color(0xFF0B2A4F);
 String _str(Object? v) => v == null ? '' : v.toString();
@@ -52,6 +53,14 @@ class _TeacherScoreScreenState extends State<TeacherScoreScreen> {
         backgroundColor: _navy,
         foregroundColor: Colors.white,
         actions: [
+          IconButton(
+            tooltip: 'Score sheet',
+            icon: const Icon(Icons.table_chart_rounded),
+            onPressed: () => Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => const TeacherExcelScreen()),
+            ),
+          ),
           IconButton(icon: const Icon(Icons.refresh), onPressed: _load),
         ],
       ),

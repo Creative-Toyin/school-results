@@ -6,6 +6,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../theme/app_theme.dart';
 import '../widgets/fade_slide_in.dart';
 import '../widgets/press_effects.dart';
+import '../widgets/setup_status_banner.dart';
 import 'landing_screen.dart';
 import 'assignments_screen.dart';
 import 'classes_screen.dart';
@@ -228,6 +229,7 @@ class AdminDashboardScreen extends StatelessWidget {
                 ),
               ),
             ),
+            const SetupStatusBanner(),
             Padding(
               padding: const EdgeInsets.fromLTRB(20, 0, 20, 0),
               child: Row(

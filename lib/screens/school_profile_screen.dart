@@ -17,6 +17,9 @@ class SchoolProfileScreen extends StatefulWidget {
 
 class _SchoolProfileScreenState extends State<SchoolProfileScreen> {
   final _name = TextEditingController();
+  final _address = TextEditingController();
+  final _phone = TextEditingController();
+  final _contactEmail = TextEditingController();
   final _primary = TextEditingController();
   final _secondary = TextEditingController();
   final _accent = TextEditingController();
@@ -35,6 +38,9 @@ class _SchoolProfileScreenState extends State<SchoolProfileScreen> {
   @override
   void dispose() {
     _name.dispose();
+    _address.dispose();
+    _phone.dispose();
+    _contactEmail.dispose();
     _primary.dispose();
     _secondary.dispose();
     _accent.dispose();
@@ -53,7 +59,7 @@ class _SchoolProfileScreenState extends State<SchoolProfileScreen> {
       final school = await client
           .from('schools')
           .select(
-            'id, name, primary_color, secondary_color, accent_color, logo_path',
+            'id, name, address, phone, contact_email, primary_color, secondary_color, accent_color, logo_path',
           )
           .eq('id', membership['school_id'])
           .single();
@@ -68,6 +74,9 @@ class _SchoolProfileScreenState extends State<SchoolProfileScreen> {
       setState(() {
         _schoolId = school['id'] as String;
         _name.text = school['name'] as String;
+        _address.text = (school['address'] as String?) ?? '';
+        _phone.text = (school['phone'] as String?) ?? '';
+        _contactEmail.text = (school['contact_email'] as String?) ?? '';
         _primary.text = school['primary_color'] as String;
         _secondary.text = school['secondary_color'] as String;
         _accent.text = school['accent_color'] as String;
@@ -191,6 +200,9 @@ class _SchoolProfileScreenState extends State<SchoolProfileScreen> {
           .from('schools')
           .update({
             'name': _name.text.trim(),
+            'address': _address.text.trim(),
+            'phone': _phone.text.trim(),
+            'contact_email': _contactEmail.text.trim(),
             'primary_color': toHex(colours.primary),
             'secondary_color': toHex(colours.secondary),
             'accent_color': toHex(colours.accent),
@@ -522,6 +534,42 @@ class _SchoolProfileScreenState extends State<SchoolProfileScreen> {
                               labelText: 'School name',
                               prefixIcon: Icon(
                                 Icons.school_rounded,
+                                color: Brand.blue,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 14),
+                          TextField(
+                            controller: _address,
+                            maxLines: 2,
+                            decoration: const InputDecoration(
+                              labelText: 'School address',
+                              prefixIcon: Icon(
+                                Icons.location_on_rounded,
+                                color: Brand.blue,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 14),
+                          TextField(
+                            controller: _phone,
+                            keyboardType: TextInputType.phone,
+                            decoration: const InputDecoration(
+                              labelText: 'School phone numbers',
+                              prefixIcon: Icon(
+                                Icons.phone_rounded,
+                                color: Brand.blue,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 14),
+                          TextField(
+                            controller: _contactEmail,
+                            keyboardType: TextInputType.emailAddress,
+                            decoration: const InputDecoration(
+                              labelText: 'School email',
+                              prefixIcon: Icon(
+                                Icons.mail_rounded,
                                 color: Brand.blue,
                               ),
                             ),

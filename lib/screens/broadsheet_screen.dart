@@ -1,4 +1,9 @@
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
+import 'package:pdf/pdf.dart';
+import 'package:pdf/widgets.dart' as pw;
+import 'package:printing/printing.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 num? _n(dynamic v) => v == null ? null : num.tryParse('$v');
@@ -21,6 +26,8 @@ class _BroadsheetScreenState extends State<BroadsheetScreen> {
   List<Map<String, dynamic>> _results = [];
   List<Map<String, dynamic>> _summary = [];
   String? _classId;
+  Map<String, dynamic>? _school;
+  Uint8List? _logo;
 
   @override
   void initState() {
@@ -35,6 +42,30 @@ class _BroadsheetScreenState extends State<BroadsheetScreen> {
     });
     try {
       final client = Supabase.instance.client;
+      final userId = client.auth.currentUser!.id;
+      final membership = await client
+          .from('school_members')
+          .select('school_id')
+          .eq('user_id', userId)
+          .single();
+      final school = await client
+          .from('schools')
+          .select(
+            'name, address, phone, contact_email, logo_path, primary_color',
+          )
+          .eq('id', membership['school_id'])
+          .single();
+
+      Uint8List? logo;
+      final logoPath = school['logo_path'] as String?;
+      if (logoPath != null) {
+        try {
+          logo = await client.storage.from('school-logos').download(logoPath);
+        } catch (_) {
+          logo = null;
+        }
+      }
+
       final results = await client.rpc(
         'admin_results_rows',
         params: {'p_term': 'first'},
@@ -46,6 +77,8 @@ class _BroadsheetScreenState extends State<BroadsheetScreen> {
       if (!mounted) return;
       final sums = List<Map<String, dynamic>>.from(summary as List);
       setState(() {
+        _school = school;
+        _logo = logo;
         _results = List<Map<String, dynamic>>.from(results as List);
         _summary = sums;
         if (_classId == null && sums.isNotEmpty) {
@@ -75,6 +108,13 @@ class _BroadsheetScreenState extends State<BroadsheetScreen> {
     return names.toList()..sort();
   }
 
+  String _className() {
+    for (final s in _summary) {
+      if ('${s['class_id']}' == _classId) return '${s['class_name']}';
+    }
+    return '';
+  }
+
   String _cell(String studentId, String subject) {
     final matches = _results.where(
       (r) =>
@@ -88,6 +128,125 @@ class _BroadsheetScreenState extends State<BroadsheetScreen> {
     return done ? '${r['full_term_total']}' : 'Pending';
   }
 
+  Future<Uint8List> _buildPdf() async {
+    final school = _school ?? <String, dynamic>{};
+    final primary = PdfColor.fromHex(
+      (school['primary_color'] as String?) ?? '#0A5DB5',
+    );
+    final subjects = _subjects;
+    final students = _students;
+    final logo = _logo == null ? null : pw.MemoryImage(_logo!);
+    final details = [
+      (school['address'] as String?) ?? '',
+      [
+        (school['phone'] as String?) ?? '',
+        (school['contact_email'] as String?) ?? '',
+      ].where((x) => x.isNotEmpty).join(' · '),
+    ].where((x) => x.isNotEmpty).join('\n');
+
+    final doc = pw.Document();
+    doc.addPage(
+      pw.MultiPage(
+        pageFormat: PdfPageFormat.a4.landscape,
+        margin: const pw.EdgeInsets.all(24),
+        header: (ctx) => pw.Column(
+          crossAxisAlignment: pw.CrossAxisAlignment.start,
+          children: [
+            pw.Row(
+              crossAxisAlignment: pw.CrossAxisAlignment.center,
+              children: [
+                if (logo != null)
+                  pw.SizedBox(
+                    width: 60,
+                    height: 60,
+                    child: pw.Image(logo, fit: pw.BoxFit.contain),
+                  ),
+                if (logo != null) pw.SizedBox(width: 14),
+                pw.Expanded(
+                  child: pw.Column(
+                    crossAxisAlignment: pw.CrossAxisAlignment.start,
+                    children: [
+                      pw.Text(
+                        '${school['name'] ?? ''}',
+                        style: pw.TextStyle(
+                          fontSize: 18,
+                          fontWeight: pw.FontWeight.bold,
+                          color: primary,
+                        ),
+                      ),
+                      if (details.isNotEmpty)
+                        pw.Text(
+                          details,
+                          style: const pw.TextStyle(fontSize: 9),
+                        ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            pw.SizedBox(height: 10),
+            pw.Text(
+              'Class broadsheet · ${_className()} · First term (full term totals)',
+              style: pw.TextStyle(fontSize: 12, fontWeight: pw.FontWeight.bold),
+            ),
+            pw.SizedBox(height: 8),
+          ],
+        ),
+        build: (ctx) => [
+          pw.TableHelper.fromTextArray(
+            headers: ['Student', ...subjects, 'Avg', 'Pos'],
+            data: [
+              for (final s in students)
+                [
+                  '${s['student_name']}',
+                  for (final sub in subjects) _cell('${s['student_id']}', sub),
+                  _fmt(s['full_average']),
+                  s['full_position'] == null
+                      ? 'Pending'
+                      : '${s['full_position']}',
+                ],
+            ],
+            headerStyle: pw.TextStyle(
+              color: PdfColors.white,
+              fontWeight: pw.FontWeight.bold,
+              fontSize: 9,
+            ),
+            headerDecoration: pw.BoxDecoration(color: primary),
+            cellStyle: const pw.TextStyle(fontSize: 9),
+            cellAlignment: pw.Alignment.center,
+            border: pw.TableBorder.all(color: PdfColors.grey400, width: 0.5),
+          ),
+        ],
+      ),
+    );
+    return doc.save();
+  }
+
+  Future<void> _run(Future<void> Function() action) async {
+    try {
+      await action();
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('Could not make the PDF: $e')));
+    }
+  }
+
+  Future<void> _print() async {
+    await Printing.layoutPdf(
+      onLayout: (_) => _buildPdf(),
+      name: 'broadsheet-${_className()}.pdf',
+    );
+  }
+
+  Future<void> _share() async {
+    final bytes = await _buildPdf();
+    await Printing.sharePdf(
+      bytes: bytes,
+      filename: 'broadsheet-${_className()}.pdf',
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final classes = <String, String>{};
@@ -98,6 +257,16 @@ class _BroadsheetScreenState extends State<BroadsheetScreen> {
       appBar: AppBar(
         title: const Text('Broadsheet'),
         actions: [
+          IconButton(
+            tooltip: 'Print',
+            onPressed: _classId == null ? null : () => _run(_print),
+            icon: const Icon(Icons.print_rounded),
+          ),
+          IconButton(
+            tooltip: 'Share as PDF',
+            onPressed: _classId == null ? null : () => _run(_share),
+            icon: const Icon(Icons.picture_as_pdf_rounded),
+          ),
           IconButton(onPressed: _load, icon: const Icon(Icons.refresh_rounded)),
         ],
       ),
