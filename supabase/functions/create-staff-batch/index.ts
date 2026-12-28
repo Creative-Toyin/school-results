@@ -59,18 +59,18 @@ Deno.serve(async (req) => {
     return json({ error: 'Please sign in again.' }, 401);
   }
 
-  // Only the admin or principal of a school can add staff.
+  // Only the school admin can add staff, same rule as create-staff.
   const { data: membership, error: memErr } = await admin
     .from('school_members')
     .select('school_id, role')
     .eq('user_id', userData.user.id)
-    .in('role', ['admin', 'principal'])
+    .eq('role', 'admin')
     .maybeSingle();
   if (memErr) {
     return json({ error: 'Could not check your access.' }, 500);
   }
   if (!membership) {
-    return json({ error: 'Only the school admin or principal can add staff.' }, 403);
+    return json({ error: 'Only the school admin can add staff.' }, 403);
   }
   const schoolId = membership.school_id as string;
 
@@ -110,8 +110,12 @@ Deno.serve(async (req) => {
     const role = String(r?.role ?? '').trim();
     const loginCode = String(r?.loginCode ?? '');
 
-    if (!staffId) problems.push(`Row ${row}: Teacher ID is empty.`);
-    if (!fullName) problems.push(`Row ${row}: Full name is empty.`);
+    if (!/^[a-z0-9]{2,20}$/.test(staffId)) {
+      problems.push(`Row ${row}: Teacher ID must be 2 to 20 letters or numbers.`);
+    }
+    if (fullName.length < 2) {
+      problems.push(`Row ${row}: Type the full name (at least 2 letters).`);
+    }
     if (!ROLES.includes(role)) {
       problems.push(`Row ${row}: Role "${role}" is not in the list.`);
     }
