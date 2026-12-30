@@ -88,7 +88,7 @@ class _StaffScreenState extends State<StaffScreen> {
           .single();
       final school = await client
           .from('schools')
-          .select('name, code, logo_path, primary_color, secondary_color')
+          .select('id, name, code, logo_path, primary_color, secondary_color, allow_multiple_roles')
           .eq('id', membership['school_id'] as String)
           .single();
       if (mounted) setState(() => _school = school);
@@ -107,7 +107,22 @@ class _StaffScreenState extends State<StaffScreen> {
           .not('staff_id', 'is', null)
           .order('full_name');
       if (!mounted) return;
-      setState(() => _staff = List<Map<String, dynamic>>.from(rows));
+      final byId = <String, Map<String, dynamic>>{};
+      for (final r in rows) {
+        final id = '${r['staff_id']}';
+        final person = byId.putIfAbsent(
+          id,
+          () => {
+            'staff_id': id,
+            'full_name': r['full_name'],
+            'roles': <String>[],
+          },
+        );
+        (person['roles'] as List<String>).add('${r['role']}');
+      }
+      final people = byId.values.toList()
+        ..sort((a, b) => '${a['full_name']}'.compareTo('${b['full_name']}'));
+      setState(() => _staff = people);
     } catch (e) {
       if (mounted) setState(() => _error = 'Could not load staff: $e');
     }
@@ -823,6 +838,125 @@ class _StaffScreenState extends State<StaffScreen> {
     );
   }
 
+  bool get _multiOn => _school?['allow_multiple_roles'] == true;
+
+  String _roleLabels(dynamic roles) {
+    final list = roles is List ? roles : const [];
+    return list.map((r) => _roleNames['$r'] ?? '$r').join(', ');
+  }
+
+  Future<void> _setMultiRoles(bool on) async {
+    setState(() {
+      _busy = true;
+      _error = null;
+      _notice = null;
+    });
+    try {
+      await Supabase.instance.client.rpc(
+        'admin_set_multiple_roles',
+        params: {'p_school_id': _school!['id'], 'p_on': on},
+      );
+      await _loadSchool();
+      if (mounted) {
+        setState(() {
+          _notice = on
+              ? 'A teacher can now have more than one role.'
+              : 'A teacher can have only one role.';
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => _error = _errorText(e, 'Could not change the setting.'));
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _changeRoles(Map<String, dynamic> s) async {
+    final name = '${s['full_name'] ?? ''}';
+    final staffId = '${s['staff_id']}';
+    final chosen = <String>{
+      for (final r in (s['roles'] as List)) '$r',
+    };
+    final picked = await showDialog<Set<String>>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (dctx, setDialog) => AlertDialog(
+          title: Text('Roles for $name'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              for (final entry in _roleNames.entries)
+                CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  controlAffinity: ListTileControlAffinity.leading,
+                  value: chosen.contains(entry.key),
+                  title: Text(entry.value),
+                  onChanged: (v) => setDialog(() {
+                    if (v == true) {
+                      chosen.add(entry.key);
+                    } else {
+                      chosen.remove(entry.key);
+                    }
+                  }),
+                ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, chosen),
+              child: const Text('Save roles'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (picked == null) return;
+    if (picked.isEmpty) {
+      setState(() {
+        _error = 'Pick at least one role.';
+        _notice = null;
+      });
+      return;
+    }
+    if (picked.length > 1 && !_multiOn) {
+      setState(() {
+        _error = 'Turn on "Allow more than one role per teacher" first.';
+        _notice = null;
+      });
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _error = null;
+      _notice = null;
+    });
+    try {
+      await Supabase.instance.client.rpc(
+        'set_staff_roles',
+        params: {
+          'p_school_id': _school!['id'],
+          'p_staff_id': staffId,
+          'p_roles': picked.toList(),
+        },
+      );
+      await _loadStaff();
+      if (mounted) setState(() => _notice = 'Roles updated for $name.');
+    } catch (e) {
+      if (mounted) {
+        setState(() => _error = _errorText(e, 'Could not change roles.'));
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   Widget _staffCard(Map<String, dynamic> s, int index) {
     final useBlue = index.isEven;
     final colour = useBlue ? Brand.blue : Brand.green;
@@ -867,12 +1001,19 @@ class _StaffScreenState extends State<StaffScreen> {
                       ),
                       const SizedBox(height: 2),
                       Text(
-                        '${s['staff_id']} · ${_roleNames[s['role']] ?? s['role']}',
+                        '${s['staff_id']} · ${_roleLabels(s['roles'])}',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
                           fontSize: 12,
                           color: Brand.muted,
+                        ),
+                      ),
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: TextButton(
+                          onPressed: _busy ? null : () => _changeRoles(s),
+                          child: const Text('Change roles'),
                         ),
                       ),
                     ],
@@ -1047,6 +1188,36 @@ class _StaffScreenState extends State<StaffScreen> {
                 ),
               ),
               const SizedBox(height: 24),
+              _panel(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    _panelHeader(
+                      Icons.layers_rounded,
+                      Brand.lime,
+                      Brand.softGreen,
+                      'Roles',
+                    ),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      value: _multiOn,
+                      onChanged: _busy ? null : (v) => _setMultiRoles(v),
+                      title: const Text(
+                        'Allow more than one role per teacher',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w700,
+                          color: Brand.navy,
+                        ),
+                      ),
+                      subtitle: const Text(
+                        'Off: one role per teacher. On: one teacher can hold more than one role.',
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 12),
               _sectionTitle('Staff list (${_staff.length})'),
               if (_staff.isEmpty) _infoBox('No staff added yet.'),
               for (var i = 0; i < _staff.length; i++) _staffCard(_staff[i], i),
