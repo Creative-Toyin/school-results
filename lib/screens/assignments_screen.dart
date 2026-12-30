@@ -70,6 +70,7 @@ class _AssignmentsScreenState extends State<AssignmentsScreen> {
           .from('school_members')
           .select('school_id')
           .eq('user_id', userId)
+          .limit(1)
           .single();
       final schoolId = membership['school_id'] as String;
       final classes = List<Map<String, dynamic>>.from(

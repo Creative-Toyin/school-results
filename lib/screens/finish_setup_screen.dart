@@ -66,6 +66,7 @@ class _FinishSetupScreenState extends State<FinishSetupScreen> {
           .from('school_members')
           .select('school_id')
           .eq('user_id', userId)
+          .limit(1)
           .single();
       final schoolId = membership['school_id'] as String;
       final school = await client

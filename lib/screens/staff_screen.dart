@@ -84,6 +84,7 @@ class _StaffScreenState extends State<StaffScreen> {
           .from('school_members')
           .select('school_id')
           .eq('user_id', userId)
+          .limit(1)
           .single();
       final school = await client
           .from('schools')
@@ -543,11 +544,15 @@ class _StaffScreenState extends State<StaffScreen> {
         }
       }
       final payload = <Map<String, dynamic>>[];
+      final codeByStaffId = <String, String>{};
       final people = <Map<String, String>>[];
       for (final row in rows.skip(1)) {
         final v = row.map(_cellText).toList();
         if (v.every((c) => c.isEmpty)) continue;
-        final code = _newCode();
+        final typedId = _at(v, 0).trim().toLowerCase();
+        final code = typedId.isEmpty
+            ? _newCode()
+            : codeByStaffId.putIfAbsent(typedId, _newCode);
         final roleKey = _roleKey(_at(v, 2));
         payload.add({
           'staffId': _at(v, 0),

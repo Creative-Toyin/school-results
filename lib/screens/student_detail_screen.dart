@@ -43,6 +43,7 @@ class _StudentDetailScreenState extends State<StudentDetailScreen> {
           .from('school_members')
           .select('school_id')
           .eq('user_id', userId)
+          .limit(1)
           .single();
       final schoolId = membership['school_id'] as String;
 

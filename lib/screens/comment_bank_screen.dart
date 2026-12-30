@@ -81,6 +81,7 @@ class _CommentBankScreenState extends State<CommentBankScreen> {
           .from('school_members')
           .select('school_id')
           .eq('user_id', userId)
+          .limit(1)
           .single();
       final schoolId = membership['school_id'] as String;
       final bands = List<Map<String, dynamic>>.from(

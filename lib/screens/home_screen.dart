@@ -67,6 +67,7 @@ class _HomeScreenState extends State<HomeScreen> {
           .from('school_members')
           .select('school_id, role')
           .eq('user_id', userId)
+          .limit(1)
           .single();
       final schoolId = membership['school_id'] as String;
       final role = membership['role'] as String;

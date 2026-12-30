@@ -55,6 +55,7 @@ class _SchoolProfileScreenState extends State<SchoolProfileScreen> {
           .from('school_members')
           .select('school_id')
           .eq('user_id', userId)
+          .limit(1)
           .single();
       final school = await client
           .from('schools')

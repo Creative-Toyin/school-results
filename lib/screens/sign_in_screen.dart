@@ -73,6 +73,7 @@ class _SignInScreenState extends State<SignInScreen>
         .from('school_members')
         .select('role')
         .eq('user_id', uid)
+        .inFilter('role', ['admin', 'principal'])
         .limit(1)
         .maybeSingle();
     final role = row?['role'] as String?;

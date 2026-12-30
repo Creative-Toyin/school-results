@@ -71,6 +71,7 @@ class _StudentsScreenState extends State<StudentsScreen> {
           .from('school_members')
           .select('school_id')
           .eq('user_id', userId)
+          .limit(1)
           .single();
       final schoolId = membership['school_id'] as String;
       final rows = await client

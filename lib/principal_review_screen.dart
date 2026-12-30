@@ -54,6 +54,7 @@ class _PrincipalReviewScreenState extends State<PrincipalReviewScreen> {
           .from('school_members')
           .select('role')
           .eq('user_id', userId)
+          .limit(1)
           .single();
       if (!mounted) return;
       setState(() {

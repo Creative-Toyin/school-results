@@ -1,6 +1,8 @@
 // Creates many staff logins in one go, all or nothing.
 // Every row is checked first. If any row fails, nothing is kept.
 // A blank Staff ID is filled in from the school code: SSST01, SSST02 ...
+// The same Staff ID on several rows = one person with several roles
+// (only when the school allows more than one role per teacher).
 
 import { createClient } from 'npm:@supabase/supabase-js@2';
 
@@ -23,6 +25,13 @@ type Row = {
   auto: boolean;
 };
 
+type Person = {
+  staffId: string;
+  fullName: string;
+  loginCode: string;
+  roles: string[];
+};
+
 function json(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), {
     status,
@@ -33,6 +42,11 @@ function json(body: unknown, status = 200) {
 // Names compare without case, extra spaces or the order of spaces.
 function normName(name: unknown) {
   return String(name ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+// Rows that belong to the same person share a key.
+function personKey(r: Row) {
+  return r.auto ? `row:${r.row}` : `id:${r.staffId}`;
 }
 
 // Same rule the app uses to sign a teacher in.
@@ -78,6 +92,7 @@ Deno.serve(async (req) => {
     .select('school_id, role')
     .eq('user_id', userData.user.id)
     .eq('role', 'admin')
+    .limit(1)
     .maybeSingle();
   if (memErr) {
     return json({ error: 'Could not check your access.' }, 500);
@@ -89,12 +104,13 @@ Deno.serve(async (req) => {
 
   const { data: school, error: schoolErr } = await admin
     .from('schools')
-    .select('code')
+    .select('code, allow_multiple_roles')
     .eq('id', schoolId)
     .single();
   if (schoolErr || !school?.code) {
     return json({ error: 'Could not find your school code.' }, 500);
   }
+  const allowMulti = school.allow_multiple_roles === true;
 
   // Read the list that was sent.
   let body: any;
@@ -113,7 +129,6 @@ Deno.serve(async (req) => {
 
   // 1. Check every row before anything is created.
   const problems: string[] = [];
-  const seen = new Map<string, number>();
   const rows: Row[] = [];
 
   rawRows.forEach((r, i) => {
@@ -136,20 +151,39 @@ Deno.serve(async (req) => {
     if (loginCode.length < 6) {
       problems.push(`Row ${row}: The login code must be at least 6 characters.`);
     }
-    if (!auto) {
-      if (seen.has(typedId)) {
-        problems.push(
-          `Row ${row}: Teacher ID "${typedId}" is already used on row ${seen.get(typedId)}.`,
-        );
-      } else {
-        seen.set(typedId, row);
-      }
-    }
     rows.push({ staffId: typedId, fullName, role, loginCode, row, auto });
   });
 
-  // 2. Check typed Teacher IDs are not already used in this school.
-  const typedIds = [...seen.keys()];
+  // 2. Rows with the same Teacher ID must be one person with several roles.
+  const groups = new Map<string, Row[]>();
+  for (const r of rows) {
+    if (r.auto) continue;
+    groups.set(r.staffId, [...(groups.get(r.staffId) ?? []), r]);
+  }
+  for (const [id, group] of groups) {
+    if (group.length < 2) continue;
+    const first = group[0];
+    if (!allowMulti) {
+      problems.push(
+        `Teacher ID "${id}" is on rows ${group.map((g) => g.row).join(', ')}. Turn on "Allow more than one role per teacher" first.`,
+      );
+    }
+    for (const g of group.slice(1)) {
+      if (normName(g.fullName) !== normName(first.fullName)) {
+        problems.push(`Row ${g.row}: the name for "${id}" must match row ${first.row}.`);
+      }
+      if (g.loginCode !== first.loginCode) {
+        problems.push(`Row ${g.row}: the login code for "${id}" must match row ${first.row}.`);
+      }
+    }
+    const roles = group.map((g) => g.role);
+    if (new Set(roles).size !== roles.length) {
+      problems.push(`Teacher ID "${id}" has the same role on more than one row.`);
+    }
+  }
+
+  // 3. Typed Teacher IDs must not already be used in this school.
+  const typedIds = [...groups.keys()];
   if (typedIds.length > 0) {
     const { data: existing, error: exErr } = await admin
       .from('school_members')
@@ -159,8 +193,8 @@ Deno.serve(async (req) => {
     if (exErr) {
       return json({ error: 'Nothing was saved.', problems: ['Could not check existing Teacher IDs.'] }, 500);
     }
-    for (const e of existing ?? []) {
-      problems.push(`Teacher ID "${e.staff_id}" already exists in your school.`);
+    for (const id of new Set((existing ?? []).map((e) => String(e.staff_id)))) {
+      problems.push(`Teacher ID "${id}" already exists in your school.`);
     }
   }
 
@@ -168,7 +202,7 @@ Deno.serve(async (req) => {
     return json({ error: 'Nothing was saved.', problems }, 400);
   }
 
-  // 2b. Same names: stop and list them, unless the admin confirmed they are different people.
+  // 4. Same names: stop and list them, unless the admin confirmed they are different people.
   if (body?.confirmSameNames !== true) {
     const { data: staffNow, error: nameErr } = await admin
       .from('school_members')
@@ -177,14 +211,22 @@ Deno.serve(async (req) => {
     if (nameErr) {
       return json({ error: 'Nothing was saved.', problems: ['Could not check existing names.'] }, 500);
     }
+    // One entry per Teacher ID, with all of its roles.
+    const byId = new Map<string, { name: string; roles: string[] }>();
+    for (const e of staffNow ?? []) {
+      if (!e.staff_id) continue;
+      const entry = byId.get(e.staff_id) ?? { name: String(e.full_name ?? ''), roles: [] };
+      entry.roles.push(String(e.role));
+      byId.set(e.staff_id, entry);
+    }
     const duplicates: { row: number; name: string; matches: string[] }[] = [];
     for (const r of rows) {
       const key = normName(r.fullName);
-      const existing = (staffNow ?? [])
-        .filter((e) => normName(e.full_name) === key)
-        .map((e) => `${e.staff_id} (${e.role})`);
+      const existing = [...byId.entries()]
+        .filter(([, v]) => normName(v.name) === key)
+        .map(([id, v]) => `${id} (${v.roles.join(', ')})`);
       const earlier = rows
-        .filter((o) => o.row < r.row && normName(o.fullName) === key)
+        .filter((o) => o.row < r.row && normName(o.fullName) === key && personKey(o) !== personKey(r))
         .map((o) => `row ${o.row} in this list`);
       if (existing.length > 0 || earlier.length > 0) {
         duplicates.push({ row: r.row, name: r.fullName, matches: [...existing, ...earlier] });
@@ -195,7 +237,7 @@ Deno.serve(async (req) => {
     }
   }
 
-  // 3. Fill in blank Teacher IDs: school code, then T, then 01, 02, 03 ...
+  // 5. Fill in blank Teacher IDs: school code, then t, then 01, 02, 03 ...
   //    Numbers already in use in this school, or typed in this list, are skipped.
   const prefix = `${school.code.trim().toLowerCase()}t`;
   const { data: samePrefix, error: prefErr } = await admin
@@ -207,7 +249,7 @@ Deno.serve(async (req) => {
     return json({ error: 'Nothing was saved.', problems: ['Could not read existing Teacher IDs.'] }, 500);
   }
   const used = new Set<string>([
-    ...seen.keys(),
+    ...typedIds,
     ...(samePrefix ?? []).map((e) => String(e.staff_id)),
   ]);
   let next = 1;
@@ -225,32 +267,46 @@ Deno.serve(async (req) => {
     r.staffId = id;
   }
 
-  // 4. Create the logins one by one. If any step fails, remove the ones already made.
+  // 6. One person per login, with one role row for each role.
+  const persons = new Map<string, Person>();
+  for (const r of rows) {
+    const key = personKey(r);
+    const p = persons.get(key);
+    if (p) {
+      p.roles.push(r.role);
+    } else {
+      persons.set(key, { staffId: r.staffId, fullName: r.fullName, loginCode: r.loginCode, roles: [r.role] });
+    }
+  }
+
+  // 7. Create the logins one by one. If any step fails, remove the ones already made.
   const createdUserIds: string[] = [];
   try {
     const memberRows: Record<string, string>[] = [];
-    for (const r of rows) {
+    for (const p of persons.values()) {
       const { data, error } = await admin.auth.admin.createUser({
-        email: teacherEmail(school.code, r.staffId),
-        password: r.loginCode,
+        email: teacherEmail(school.code, p.staffId),
+        password: p.loginCode,
         email_confirm: true,
       });
       if (error || !data.user) {
         throw new Error(
-          `Row ${r.row}: could not create the login for "${r.staffId}". ${error?.message ?? ''}`.trim(),
+          `Could not create the login for "${p.staffId}". ${error?.message ?? ''}`.trim(),
         );
       }
       createdUserIds.push(data.user.id);
-      memberRows.push({
-        user_id: data.user.id,
-        school_id: schoolId,
-        role: r.role,
-        staff_id: r.staffId,
-        full_name: r.fullName,
-      });
+      for (const role of p.roles) {
+        memberRows.push({
+          user_id: data.user.id,
+          school_id: schoolId,
+          role,
+          staff_id: p.staffId,
+          full_name: p.fullName,
+        });
+      }
     }
 
-    // 5. Save every staff member in one step.
+    // 8. Save every role row in one step.
     const { error: insErr } = await admin.from('school_members').insert(memberRows);
     if (insErr) {
       throw new Error(`Could not save the staff list. ${insErr.message}`);
@@ -265,5 +321,8 @@ Deno.serve(async (req) => {
     );
   }
 
-  return json({ created: rows.length, staffIds: rows.map((r) => r.staffId) });
+  return json({
+    created: persons.size,
+    staffIds: rows.map((r) => r.staffId),
+  });
 });

@@ -54,6 +54,7 @@ class _GradeBandsScreenState extends State<GradeBandsScreen> {
           .from('school_members')
           .select('school_id')
           .eq('user_id', userId)
+          .limit(1)
           .single();
       if (!mounted) return;
       setState(() => _schoolId = membership['school_id'] as String);
