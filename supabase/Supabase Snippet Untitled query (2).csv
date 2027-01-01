@@ -1,0 +1,88 @@
+table_name,column_name,data_type,is_nullable
+schools,logo_path,text,YES
+schools,terms_version,text,YES
+schools,terms_accepted_at,timestamp with time zone,YES
+schools,created_at,timestamp with time zone,NO
+schools,code,text,YES
+schools,primary_color,text,NO
+schools,secondary_color,text,NO
+schools,accent_color,text,NO
+schools,setup_completed_at,timestamp with time zone,YES
+schools,account_status,text,NO
+schools,last_active_at,timestamp with time zone,YES
+schools,open_report,text,YES
+schools,half_term_factor,integer,NO
+schools,address,text,YES
+schools,phone,text,YES
+schools,contact_email,text,YES
+schools,allow_multiple_roles,boolean,NO
+scores,id,uuid,NO
+scores,school_id,uuid,NO
+scores,class_id,uuid,NO
+scores,subject_id,uuid,NO
+scores,student_id,uuid,NO
+scores,term,text,NO
+scores,ca1,numeric,YES
+scores,ca2,numeric,YES
+scores,other_ca,numeric,YES
+scores,exam,numeric,YES
+scores,updated_by,uuid,YES
+scores,updated_at,timestamp with time zone,NO
+scores,ca3,numeric,YES
+scores,ca4,numeric,YES
+scores_old,id,uuid,NO
+scores_old,school_id,uuid,NO
+scores_old,student_id,uuid,NO
+scores_old,subject_id,uuid,NO
+scores_old,session,text,NO
+scores_old,term,integer,NO
+scores_old,ca1,integer,YES
+scores_old,ca2,integer,YES
+scores_old,ca3,integer,YES
+scores_old,ca4,integer,YES
+scores_old,exam,integer,YES
+scores_old,updated_by,uuid,YES
+scores_old,updated_at,timestamp with time zone,NO
+students,id,uuid,NO
+students,school_id,uuid,NO
+students,class_id,uuid,NO
+students,full_name,text,NO
+students,admission_no,text,NO
+students,age,integer,YES
+students,sex,text,YES
+students,height_cm,numeric,YES
+students,weight_kg,numeric,YES
+students,surname,text,YES
+students,first_name,text,YES
+students,middle_name,text,YES
+students,nlin,text,YES
+subject_assignments,school_id,uuid,NO
+subject_assignments,class_id,uuid,NO
+subject_assignments,subject_id,uuid,NO
+subject_assignments,teacher_id,uuid,NO
+subjects,id,uuid,NO
+subjects,school_id,uuid,NO
+subjects,name,text,NO
+subjects,exam_objective,integer,NO
+subjects,exam_theory,integer,NO
+subjects,exam_practical,integer,NO
+subjects,class_id,uuid,YES
+teacher_reports,id,uuid,NO
+teacher_reports,school_id,uuid,NO
+teacher_reports,class_id,uuid,NO
+teacher_reports,subject_id,uuid,NO
+teacher_reports,teacher_id,uuid,NO
+teacher_reports,term,text,NO
+teacher_reports,report,text,NO
+teacher_reports,stage,text,NO
+teacher_reports,submitted_at,timestamp with time zone,NO
+teacher_reports,updated_at,timestamp with time zone,NO
+teacher_reports,sme_vetter_id,uuid,YES
+teacher_reports,principal_approved_at,timestamp with time zone,YES
+verification_requests,id,uuid,NO
+verification_requests,school_id,uuid,NO
+verification_requests,method,text,NO
+verification_requests,status,text,NO
+verification_requests,decided_by,uuid,YES
+verification_requests,decided_at,timestamp with time zone,YES
+verification_requests,created_at,timestamp with time zone,NO
