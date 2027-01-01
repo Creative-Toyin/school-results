@@ -1,0 +1,101 @@
+table_name,column_name,data_type,is_nullable
+audit_log,id,bigint,NO
+audit_log,school_id,uuid,NO
+audit_log,actor_id,uuid,YES
+audit_log,action,text,NO
+audit_log,table_name,text,NO
+audit_log,record_id,uuid,YES
+audit_log,detail,jsonb,YES
+audit_log,created_at,timestamp with time zone,NO
+classes,id,uuid,NO
+classes,school_id,uuid,NO
+classes,name,text,NO
+classes,class_teacher_id,uuid,YES
+classes,level,text,YES
+comment_bank,id,uuid,NO
+comment_bank,school_id,uuid,NO
+comment_bank,level,text,NO
+comment_bank,grade_code,text,NO
+comment_bank,comment,text,NO
+comment_bank,created_at,timestamp with time zone,NO
+comment_bank,report,text,NO
+comments,id,uuid,NO
+comments,school_id,uuid,NO
+comments,student_id,uuid,NO
+comments,session,text,NO
+comments,term,integer,NO
+comments,body,text,NO
+comments,status,text,NO
+comments,approved_by,uuid,YES
+corner_admins,user_id,uuid,NO
+corner_admins,full_name,text,NO
+corner_admins,created_at,timestamp with time zone,NO
+corner_audit_log,id,uuid,NO
+corner_audit_log,actor_user_id,uuid,YES
+corner_audit_log,action,text,NO
+corner_audit_log,target_type,text,NO
+corner_audit_log,target_id,uuid,YES
+corner_audit_log,school_id,uuid,YES
+corner_audit_log,note,text,YES
+corner_audit_log,created_at,timestamp with time zone,NO
+corner_receipts,id,uuid,NO
+corner_receipts,school_id,uuid,YES
+corner_receipts,receipt_type,text,NO
+corner_receipts,detail,text,NO
+corner_receipts,created_at,timestamp with time zone,NO
+corner_school_status,id,uuid,YES
+corner_school_status,name,text,YES
+corner_school_status,code,text,YES
+corner_school_status,account_status,text,YES
+corner_school_status,last_active_at,timestamp with time zone,YES
+corner_school_status,setup_completed_at,timestamp with time zone,YES
+corner_school_status,terms_version,text,YES
+corner_school_status,terms_accepted_at,timestamp with time zone,YES
+corner_school_status,created_at,timestamp with time zone,YES
+grade_bands,id,uuid,NO
+grade_bands,school_id,uuid,NO
+grade_bands,level,text,NO
+grade_bands,code,text,NO
+grade_bands,min_score,integer,NO
+grade_bands,remark,text,NO
+grade_bands,scale,text,NO
+password_reset_requests,id,uuid,NO
+password_reset_requests,school_id,uuid,NO
+password_reset_requests,admin_user_id,uuid,NO
+password_reset_requests,status,text,NO
+password_reset_requests,verified_at,timestamp with time zone,YES
+password_reset_requests,link_sent_at,timestamp with time zone,YES
+password_reset_requests,completed_at,timestamp with time zone,YES
+password_reset_requests,created_at,timestamp with time zone,NO
+report_flags,id,uuid,NO
+report_flags,school_id,uuid,NO
+report_flags,class_id,uuid,NO
+report_flags,subject_id,uuid,NO
+report_flags,term,text,NO
+report_flags,report,text,NO
+report_flags,student_id,uuid,NO
+report_flags,raised_by,uuid,NO
+report_flags,note,text,NO
+report_flags,created_at,timestamp with time zone,NO
+report_flags,resolved_at,timestamp with time zone,YES
+report_gates,school_id,uuid,NO
+report_gates,term,text,NO
+report_gates,full_term_open,boolean,NO
+school_members,user_id,uuid,NO
+school_members,school_id,uuid,NO
+school_members,role,text,NO
+school_members,staff_id,text,YES
+school_members,full_name,text,YES
+school_members_backup,user_id,uuid,YES
+school_members_backup,school_id,uuid,YES
+school_members_backup,role,text,YES
+school_members_backup,staff_id,text,YES
+school_members_backup,full_name,text,YES
+school_terms,id,uuid,NO
+school_terms,school_id,uuid,NO
+school_terms,term,text,NO
+school_terms,is_active,boolean,NO
+school_terms,created_at,timestamp with time zone,NO
+schools,id,uuid,NO
+schools,name,text,NO
+schools,theme_color,text,NO

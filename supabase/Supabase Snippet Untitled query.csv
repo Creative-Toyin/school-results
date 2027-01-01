@@ -1,0 +1,2132 @@
+function_name,definition
+admin_set_multiple_roles,"CREATE OR REPLACE FUNCTION public.admin_set_multiple_roles(p_school_id uuid, p_on boolean)
+ RETURNS void
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+begin
+  if not has_role(p_school_id, 'admin') then
+    raise exception 'Only the school admin can change this setting.';
+  end if;
+  update schools set allow_multiple_roles = p_on where id = p_school_id;
+end $function$
+"
+corner_reset_link_sent,"CREATE OR REPLACE FUNCTION public.corner_reset_link_sent(p_id uuid)
+ RETURNS void
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+declare
+  v public.password_reset_requests%rowtype;
+begin
+  update public.password_reset_requests
+  set status = 'link_sent', link_sent_at = now()
+  where id = p_id and status = 'verified'
+  returning * into v;
+
+  if not found then
+    raise exception 'Request is not verified';
+  end if;
+
+  perform public.add_corner_receipt(v.school_id, 'support', 'Reset link sent to the school admin.');
+  perform public.corner_log('reset_link_sent', 'password_reset', p_id, v.school_id, null);
+end;
+$function$
+"
+corner_log,"CREATE OR REPLACE FUNCTION public.corner_log(p_action text, p_target_type text, p_target_id uuid, p_school_id uuid, p_note text)
+ RETURNS void
+ LANGUAGE sql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+  insert into public.corner_audit_log (actor_user_id, action, target_type, target_id, school_id, note)
+  values (auth.uid(), p_action, p_target_type, p_target_id, p_school_id, p_note);
+$function$
+"
+corner_decide_verification,"CREATE OR REPLACE FUNCTION public.corner_decide_verification(p_id uuid, p_decision text)
+ RETURNS void
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+declare
+  v public.verification_requests%rowtype;
+begin
+  if not public.is_corner_admin() then
+    raise exception 'Not allowed';
+  end if;
+  if p_decision not in ('approved', 'rejected') then
+    raise exception 'Decision must be approved or rejected';
+  end if;
+
+  update public.verification_requests
+  set status = p_decision, decided_by = auth.uid(), decided_at = now()
+  where id = p_id and status = 'pending'
+  returning * into v;
+
+  if not found then
+    raise exception 'Request is not pending';
+  end if;
+
+  perform public.add_corner_receipt(
+    v.school_id, 'verification',
+    case when p_decision = 'approved' then 'Verification approved.' else 'Verification rejected.' end
+  );
+  perform public.corner_log('verification_' || p_decision, 'verification_request', p_id, v.school_id, null);
+end;
+$function$
+"
+corner_verify_reset,"CREATE OR REPLACE FUNCTION public.corner_verify_reset(p_id uuid)
+ RETURNS void
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+declare
+  v public.password_reset_requests%rowtype;
+begin
+  if not public.is_corner_admin() then
+    raise exception 'Not allowed';
+  end if;
+
+  update public.password_reset_requests
+  set status = 'verified', verified_at = now()
+  where id = p_id and status = 'pending_verification'
+  returning * into v;
+
+  if not found then
+    raise exception 'Request is not waiting for verification';
+  end if;
+
+  perform public.add_corner_receipt(v.school_id, 'support', 'Password reset request verified.');
+  perform public.corner_log('reset_verified', 'password_reset', p_id, v.school_id, null);
+end;
+$function$
+"
+half_term_ready,"CREATE OR REPLACE FUNCTION public.half_term_ready(p_school uuid, p_term text)
+ RETURNS boolean
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+declare
+  v_missing int;
+  v_open_flags int;
+begin
+  if not exists (select 1 from subject_assignments sa where sa.school_id = p_school) then
+    return false;
+  end if;
+
+  select count(*) into v_missing
+  from (
+    select distinct sa.class_id, sa.subject_id
+    from subject_assignments sa
+    where sa.school_id = p_school
+  ) a
+  where not exists (
+    select 1 from teacher_reports tr
+    where tr.school_id = p_school
+      and tr.class_id = a.class_id
+      and tr.subject_id = a.subject_id
+      and tr.term = p_term
+      and tr.report = 'half'
+      and tr.stage = 'published'
+  );
+
+  select count(*) into v_open_flags
+  from report_flags f
+  where f.school_id = p_school
+    and f.term = p_term
+    and f.report = 'half'
+    and f.resolved_at is null;
+
+  return v_missing = 0 and v_open_flags = 0;
+end;
+$function$
+"
+rls_auto_enable,"CREATE OR REPLACE FUNCTION public.rls_auto_enable()
+ RETURNS event_trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'pg_catalog'
+AS $function$
+DECLARE
+  cmd record;
+  tbl name;
+BEGIN
+  FOR cmd IN
+    SELECT *
+    FROM pg_event_trigger_ddl_commands()
+    WHERE command_tag IN ('CREATE TABLE', 'CREATE TABLE AS', 'SELECT INTO')
+      AND object_type IN ('table','partitioned table')
+  LOOP
+     IF cmd.schema_name IS NOT NULL AND cmd.schema_name IN ('public') AND cmd.schema_name NOT IN ('pg_catalog','information_schema') AND cmd.schema_name NOT LIKE 'pg_toast%' AND cmd.schema_name NOT LIKE 'pg_temp%' THEN
+      BEGIN
+        SELECT c.relname INTO tbl FROM pg_catalog.pg_class c WHERE c.oid = cmd.objid;
+        EXECUTE format('alter table if exists %I.%I enable row level security', cmd.schema_name, tbl);
+        RAISE LOG 'rls_auto_enable: enabled RLS on %', cmd.object_identity;
+      EXCEPTION
+        WHEN OTHERS THEN
+          RAISE LOG 'rls_auto_enable: failed to enable RLS on %', cmd.object_identity;
+      END;
+     ELSE
+        RAISE LOG 'rls_auto_enable: skip % (either system schema or not in enforced list: %.)', cmd.object_identity, cmd.schema_name;
+     END IF;
+  END LOOP;
+END;
+$function$
+"
+is_member,"CREATE OR REPLACE FUNCTION public.is_member(sid uuid)
+ RETURNS boolean
+ LANGUAGE sql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+  select exists (select 1 from school_members where user_id = auth.uid() and school_id = sid);
+$function$
+"
+has_role,"CREATE OR REPLACE FUNCTION public.has_role(sid uuid, r text)
+ RETURNS boolean
+ LANGUAGE sql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+  select exists (select 1 from school_members where user_id = auth.uid() and school_id = sid and role = r);
+$function$
+"
+corner_school_setup_stages,"CREATE OR REPLACE FUNCTION public.corner_school_setup_stages()
+ RETURNS TABLE(school_id uuid, setup_stage text)
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+begin
+  if not public.is_corner_admin() then
+    raise exception 'Not allowed';
+  end if;
+
+  return query
+  select
+    s.id,
+    case
+      when s.setup_completed_at is not null then 'done'
+      when exists (select 1 from public.classes c where c.school_id = s.id)
+        or exists (select 1 from public.subjects sub where sub.school_id = s.id) then 'in_setup'
+      else 'not_started'
+    end
+  from public.schools s;
+end;
+$function$
+"
+admin_term_gate,"CREATE OR REPLACE FUNCTION public.admin_term_gate(p_term text)
+ RETURNS TABLE(half_ready boolean, full_open boolean)
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+declare
+  v_school uuid;
+begin
+  select sm.school_id into v_school
+  from school_members sm
+  where sm.user_id = auth.uid() and sm.role = 'admin'
+  limit 1;
+
+  if v_school is null then
+    raise exception 'Only the school admin can view this';
+  end if;
+
+  return query
+  select
+    public.half_term_ready(v_school, p_term),
+    coalesce((
+      select g.full_term_open from report_gates g
+      where g.school_id = v_school and g.term = p_term
+    ), false);
+end;
+$function$
+"
+admin_set_full_term_open,"CREATE OR REPLACE FUNCTION public.admin_set_full_term_open(p_term text, p_open boolean)
+ RETURNS boolean
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+declare
+  v_school uuid;
+begin
+  select sm.school_id into v_school
+  from school_members sm
+  where sm.user_id = auth.uid() and sm.role = 'admin'
+  limit 1;
+
+  if v_school is null then
+    raise exception 'Only the school admin can open full term';
+  end if;
+
+  if p_open and not public.half_term_ready(v_school, p_term) then
+    raise exception 'Half term is not complete. Every class and subject must be published, and no flags can be open.';
+  end if;
+
+  insert into report_gates (school_id, term, full_term_open)
+  values (v_school, p_term, p_open)
+  on conflict (school_id, term)
+  do update set full_term_open = excluded.full_term_open;
+
+  update public.schools
+  set open_report = case when p_open then 'full' else 'half' end
+  where id = v_school;
+
+  return p_open;
+end;
+$function$
+"
+apply_subject_splits,"CREATE OR REPLACE FUNCTION public.apply_subject_splits(p_school_id uuid, p_rows jsonb, p_complete boolean DEFAULT true)
+ RETURNS integer
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+declare
+  r jsonb;
+  s public.subjects%rowtype;
+  v_count integer := 0;
+  v_o integer;
+  v_t integer;
+  v_p integer;
+begin
+  if not public.has_role(p_school_id, 'admin') then
+    raise exception 'Only the school admin can change subjects.';
+  end if;
+
+  if p_rows is null or jsonb_typeof(p_rows) <> 'array' or jsonb_array_length(p_rows) = 0 then
+    raise exception 'No subject rows were sent.';
+  end if;
+
+  -- Check every row first. Nothing changes until all rows pass.
+  for r in select value from jsonb_array_elements(p_rows) loop
+    select * into s from public.subjects
+      where id = (r->>'subject_id')::uuid and school_id = p_school_id;
+    if not found then
+      raise exception 'A subject does not belong to this school.';
+    end if;
+
+    v_o := (r->>'objective')::integer;
+    v_t := (r->>'theory')::integer;
+    v_p := (r->>'practical')::integer;
+
+    if v_o < 0 or v_t < 0 or v_p < 0 or v_o + v_t + v_p <> 80 then
+      raise exception '% must have whole numbers, 0 or more, that add up to 80.', s.name;
+    end if;
+
+    -- A subject that already has scores cannot change its split.
+    if (s.exam_objective, s.exam_theory, s.exam_practical) is distinct from (v_o, v_t, v_p)
+       and exists (select 1 from public.scores sc where sc.subject_id = s.id) then
+      raise exception '% already has scores, so its split cannot change.', s.name;
+    end if;
+  end loop;
+
+  -- For uploads only: every saved subject of each class in the file must be in the file.
+  if p_complete and exists (
+    select 1 from public.subjects x
+    where x.school_id = p_school_id
+      and x.class_id in (
+        select distinct s2.class_id from public.subjects s2
+        where s2.school_id = p_school_id
+          and s2.id in (select (value->>'subject_id')::uuid from jsonb_array_elements(p_rows))
+      )
+      and not exists (
+        select 1 from jsonb_array_elements(p_rows) v
+        where (v.value->>'subject_id')::uuid = x.id
+      )
+  ) then
+    raise exception 'The file is missing one or more subjects from a class. Nothing was saved.';
+  end if;
+
+  -- All checks passed. Apply the splits.
+  for r in select value from jsonb_array_elements(p_rows) loop
+    update public.subjects
+      set exam_objective = (r->>'objective')::integer,
+          exam_theory = (r->>'theory')::integer,
+          exam_practical = (r->>'practical')::integer
+      where id = (r->>'subject_id')::uuid and school_id = p_school_id;
+    v_count := v_count + 1;
+  end loop;
+
+  return v_count;
+end;
+$function$
+"
+record_school_activity,"CREATE OR REPLACE FUNCTION public.record_school_activity()
+ RETURNS void
+ LANGUAGE sql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+  update public.schools s
+  set last_active_at = now()
+  where s.id in (
+    select m.school_id from public.school_members m where m.user_id = auth.uid()
+  );
+$function$
+"
+apply_assignment_list,"CREATE OR REPLACE FUNCTION public.apply_assignment_list(p_school_id uuid, p_rows jsonb)
+ RETURNS integer
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+declare
+  r jsonb;
+  i integer;
+  v_staff text;
+  v_cls text;
+  v_subj text;
+  v_flag text;
+  v_teacher uuid;
+  v_class_id uuid;
+  v_subject_id uuid;
+  v_matches integer;
+  v_keys text[] := '{}';
+  v_class_teachers text[] := '{}';
+  v_errors text[] := '{}';
+  v_count integer := 0;
+  v_row_no integer;
+begin
+  if not has_role(p_school_id, 'admin') then
+    raise exception 'Only the school admin can upload assignments.';
+  end if;
+  if p_rows is null or jsonb_typeof(p_rows) <> 'array' then
+    raise exception 'The assignment file is not in the right format.';
+  end if;
+
+  -- Check every row first. If any row is wrong, nothing is saved.
+  for i in 0 .. jsonb_array_length(p_rows) - 1 loop
+    r := p_rows -> i;
+    v_row_no := i + 2;
+    v_staff := trim(coalesce(r ->> 'teacher_id', ''));
+    v_cls := trim(coalesce(r ->> 'class_name', ''));
+    v_subj := trim(coalesce(r ->> 'subject_name', ''));
+    v_flag := lower(trim(coalesce(r ->> 'class_teacher', '')));
+
+    if v_flag not in ('', 'yes', 'no') then
+      v_errors := array_append(v_errors, 'Row ' || v_row_no || ': class teacher must be yes or no.');
+    end if;
+
+    select sm.user_id into v_teacher
+    from public.school_members sm
+    where sm.school_id = p_school_id and sm.staff_id = v_staff;
+    if v_teacher is null then
+      v_errors := array_append(v_errors, 'Row ' || v_row_no || ': teacher ID ""' || v_staff || '"" is not on your staff list.');
+    end if;
+
+    select c.id into v_class_id
+    from public.classes c
+    where c.school_id = p_school_id and c.name = v_cls;
+    if v_class_id is null then
+      v_errors := array_append(v_errors, 'Row ' || v_row_no || ': class ""' || v_cls || '"" does not exist in your school.');
+    else
+      select count(*) into v_matches
+      from public.subjects s
+      where s.school_id = p_school_id and s.class_id = v_class_id and s.name = v_subj;
+      if v_matches = 0 then
+        v_errors := array_append(v_errors, 'Row ' || v_row_no || ': subject ""' || v_subj || '"" is not set up for class ""' || v_cls || '"".');
+      elsif v_matches > 1 then
+        v_errors := array_append(v_errors, 'Row ' || v_row_no || ': subject ""' || v_subj || '"" is set up more than once in class ""' || v_cls || '"".');
+      end if;
+    end if;
+
+    if (v_cls || '|' || v_subj) = any(v_keys) then
+      v_errors := array_append(v_errors, 'Row ' || v_row_no || ': ""' || v_subj || '"" for class ""' || v_cls || '"" appears twice in the file.');
+    else
+      v_keys := array_append(v_keys, v_cls || '|' || v_subj);
+    end if;
+
+    if v_flag = 'yes' then
+      if v_cls = any(v_class_teachers) then
+        v_errors := array_append(v_errors, 'Row ' || v_row_no || ': class ""' || v_cls || '"" has more than one class teacher.');
+      else
+        v_class_teachers := array_append(v_class_teachers, v_cls);
+      end if;
+    end if;
+  end loop;
+
+  if array_length(v_errors, 1) > 0 then
+    raise exception '%', array_to_string(v_errors, ' ');
+  end if;
+
+  -- Every row is good. Replace the whole assignment list.
+  delete from public.subject_assignments where school_id = p_school_id;
+  update public.classes set class_teacher_id = null where school_id = p_school_id;
+
+  for i in 0 .. jsonb_array_length(p_rows) - 1 loop
+    r := p_rows -> i;
+    v_staff := trim(r ->> 'teacher_id');
+    v_cls := trim(r ->> 'class_name');
+    v_subj := trim(r ->> 'subject_name');
+    v_flag := lower(trim(coalesce(r ->> 'class_teacher', '')));
+
+    select sm.user_id into v_teacher
+    from public.school_members sm
+    where sm.school_id = p_school_id and sm.staff_id = v_staff;
+    select c.id into v_class_id
+    from public.classes c
+    where c.school_id = p_school_id and c.name = v_cls;
+    select s.id into v_subject_id
+    from public.subjects s
+    where s.school_id = p_school_id and s.class_id = v_class_id and s.name = v_subj;
+
+    insert into public.subject_assignments (school_id, class_id, subject_id, teacher_id)
+    values (p_school_id, v_class_id, v_subject_id, v_teacher);
+
+    if v_flag = 'yes' then
+      update public.classes set class_teacher_id = v_teacher where id = v_class_id;
+    end if;
+
+    v_count := v_count + 1;
+  end loop;
+
+  return v_count;
+end;
+$function$
+"
+apply_student_list,"CREATE OR REPLACE FUNCTION public.apply_student_list(p_school_id uuid, p_rows jsonb)
+ RETURNS integer
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+declare
+  r jsonb;
+  i integer;
+  v_surname text;
+  v_first text;
+  v_middle text;
+  v_adm text;
+  v_nlin text;
+  v_cls text;
+  v_age text;
+  v_sex text;
+  v_h text;
+  v_w text;
+  v_class_id uuid;
+  v_seen text[] := '{}';
+  v_seen_nlin text[] := '{}';
+  v_errors text[] := '{}';
+  v_count integer := 0;
+  v_row_no integer;
+begin
+  if not has_role(p_school_id, 'admin') then
+    raise exception 'Only the school admin can upload students.';
+  end if;
+  if p_rows is null or jsonb_typeof(p_rows) <> 'array' then
+    raise exception 'The student file is not in the right format.';
+  end if;
+
+  -- Check every row first. If any row is wrong, nothing is saved.
+  for i in 0 .. jsonb_array_length(p_rows) - 1 loop
+    r := p_rows -> i;
+    v_row_no := i + 2;
+    v_surname := trim(coalesce(r ->> 'surname', ''));
+    v_first := trim(coalesce(r ->> 'first_name', ''));
+    v_adm := trim(coalesce(r ->> 'admission_no', ''));
+    v_nlin := trim(coalesce(r ->> 'nlin', ''));
+    v_cls := trim(coalesce(r ->> 'class_name', ''));
+    v_age := trim(coalesce(r ->> 'age', ''));
+    v_sex := initcap(lower(trim(coalesce(r ->> 'sex', ''))));
+    v_h := trim(coalesce(r ->> 'height_cm', ''));
+    v_w := trim(coalesce(r ->> 'weight_kg', ''));
+
+    if length(v_surname) < 2 then
+      v_errors := array_append(v_errors, 'Row ' || v_row_no || ': surname is missing.');
+    end if;
+    if length(v_first) < 2 then
+      v_errors := array_append(v_errors, 'Row ' || v_row_no || ': first name is missing.');
+    end if;
+
+    if v_adm = '' then
+      v_errors := array_append(v_errors, 'Row ' || v_row_no || ': admission number is missing.');
+    elsif v_adm = any(v_seen) then
+      v_errors := array_append(v_errors, 'Row ' || v_row_no || ': admission number ' || v_adm || ' appears twice in the file.');
+    else
+      v_seen := array_append(v_seen, v_adm);
+    end if;
+
+    -- NLIN is optional. If it is typed, it must not repeat in the file.
+    if v_nlin <> '' then
+      if v_nlin = any(v_seen_nlin) then
+        v_errors := array_append(v_errors, 'Row ' || v_row_no || ': NLIN ' || v_nlin || ' appears twice in the file.');
+      else
+        v_seen_nlin := array_append(v_seen_nlin, v_nlin);
+      end if;
+    end if;
+
+    select c.id into v_class_id
+    from public.classes c
+    where c.school_id = p_school_id and c.name = v_cls;
+    if v_class_id is null then
+      v_errors := array_append(v_errors, 'Row ' || v_row_no || ': class ""' || v_cls || '"" does not exist in your school.');
+    end if;
+
+    if v_age !~ '^[0-9]{1,2}$' then
+      v_errors := array_append(v_errors, 'Row ' || v_row_no || ': age must be a whole number.');
+    elsif v_age::integer not between 1 and 30 then
+      v_errors := array_append(v_errors, 'Row ' || v_row_no || ': age must be between 1 and 30.');
+    end if;
+
+    if v_sex not in ('Male', 'Female') then
+      v_errors := array_append(v_errors, 'Row ' || v_row_no || ': gender must be Male or Female.');
+    end if;
+
+    if v_h !~ '^[0-9]+(\.[0-9]+)?$' then
+      v_errors := array_append(v_errors, 'Row ' || v_row_no || ': height (cm) is missing or not a number.');
+    elsif v_h::numeric not between 25 and 250 then
+      v_errors := array_append(v_errors, 'Row ' || v_row_no || ': height must be between 25 and 250 cm.');
+    end if;
+
+    if v_w !~ '^[0-9]+(\.[0-9]+)?$' then
+      v_errors := array_append(v_errors, 'Row ' || v_row_no || ': weight (kg) is missing or not a number.');
+    elsif v_w::numeric not between 5 and 200 then
+      v_errors := array_append(v_errors, 'Row ' || v_row_no || ': weight must be between 5 and 200 kg.');
+    end if;
+  end loop;
+
+  if array_length(v_errors, 1) > 0 then
+    raise exception '%', array_to_string(v_errors, ' ');
+  end if;
+
+  -- Every row is good. Add new students and update existing ones.
+  for i in 0 .. jsonb_array_length(p_rows) - 1 loop
+    r := p_rows -> i;
+    v_surname := trim(r ->> 'surname');
+    v_first := trim(r ->> 'first_name');
+    v_middle := nullif(trim(coalesce(r ->> 'middle_name', '')), '');
+
+    select c.id into v_class_id
+    from public.classes c
+    where c.school_id = p_school_id and c.name = trim(r ->> 'class_name');
+
+    insert into public.students (
+      school_id, class_id, full_name, admission_no,
+      surname, first_name, middle_name, nlin,
+      age, sex, height_cm, weight_kg
+    )
+    values (
+      p_school_id,
+      v_class_id,
+      v_surname || ', ' || v_first || case when v_middle is null then '' else ' ' || v_middle end,
+      trim(r ->> 'admission_no'),
+      v_surname,
+      v_first,
+      v_middle,
+      nullif(trim(coalesce(r ->> 'nlin', '')), ''),
+      (trim(r ->> 'age'))::integer,
+      initcap(lower(trim(r ->> 'sex'))),
+      (trim(r ->> 'height_cm'))::numeric,
+      (trim(r ->> 'weight_kg'))::numeric
+    )
+    on conflict (school_id, admission_no)
+    do update set
+      class_id = excluded.class_id,
+      full_name = excluded.full_name,
+      surname = excluded.surname,
+      first_name = excluded.first_name,
+      middle_name = excluded.middle_name,
+      nlin = excluded.nlin,
+      age = excluded.age,
+      sex = excluded.sex,
+      height_cm = excluded.height_cm,
+      weight_kg = excluded.weight_kg;
+
+    v_count := v_count + 1;
+  end loop;
+
+  return v_count;
+end;
+$function$
+"
+apply_comment_list,"CREATE OR REPLACE FUNCTION public.apply_comment_list(p_school_id uuid, p_rows jsonb)
+ RETURNS integer
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+declare
+  r jsonb;
+  v_idx integer := 0;
+  v_level text;
+  v_report text;
+  v_grade text;
+  v_comment text;
+  v_reports text[] := '{}';
+  v_count integer;
+begin
+  if not has_role(p_school_id, 'admin') then
+    raise exception 'Only the admin can upload comments.';
+  end if;
+  if p_rows is null or jsonb_typeof(p_rows) <> 'array' or jsonb_array_length(p_rows) = 0 then
+    raise exception 'The sheet has no comments.';
+  end if;
+
+  for r in select value from jsonb_array_elements(p_rows) loop
+    v_idx := v_idx + 1;
+    v_level := lower(trim(coalesce(r->>'level', '')));
+    v_report := lower(replace(trim(coalesce(r->>'report', '')), ' ', '_'));
+    v_grade := upper(trim(coalesce(r->>'grade_code', '')));
+    v_comment := trim(coalesce(r->>'comment', ''));
+
+    if v_level not in ('primary', 'jss', 'sss') then
+      raise exception 'Row %: level must be primary, jss or sss.', v_idx;
+    end if;
+    if v_report not in ('half_term', 'full_term') then
+      raise exception 'Row %: report must be Half term or Full term.', v_idx;
+    end if;
+    if not exists (
+      select 1 from grade_bands gb
+      where gb.school_id = p_school_id and gb.level = v_level and gb.code = v_grade
+    ) then
+      raise exception 'Row %: grade band % is not set up for this level.', v_idx, v_grade;
+    end if;
+    if length(v_comment) < 2 or length(v_comment) > 200 then
+      raise exception 'Row %: comment must be 2 to 200 characters.', v_idx;
+    end if;
+    if not (v_report = any(v_reports)) then
+      v_reports := array_append(v_reports, v_report);
+    end if;
+  end loop;
+
+  delete from comment_bank
+  where school_id = p_school_id and report = any(v_reports);
+
+  insert into comment_bank (school_id, level, report, grade_code, comment)
+  select p_school_id,
+         lower(trim(x->>'level')),
+         lower(replace(trim(x->>'report'), ' ', '_')),
+         upper(trim(x->>'grade_code')),
+         trim(x->>'comment')
+  from jsonb_array_elements(p_rows) as x
+  where trim(coalesce(x->>'comment', '')) <> '';
+
+  get diagnostics v_count = row_count;
+  return v_count;
+end;
+$function$
+"
+is_corner_admin,"CREATE OR REPLACE FUNCTION public.is_corner_admin()
+ RETURNS boolean
+ LANGUAGE sql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+  select exists (
+    select 1 from public.corner_admins where user_id = auth.uid()
+  );
+$function$
+"
+corner_refresh_account_status,"CREATE OR REPLACE FUNCTION public.corner_refresh_account_status()
+ RETURNS void
+ LANGUAGE sql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+  update public.schools
+  set account_status = case
+    when last_active_at < now() - interval '180 days' then 'inactive'
+    else 'active'
+  end;
+$function$
+"
+corner_counts,"CREATE OR REPLACE FUNCTION public.corner_counts()
+ RETURNS json
+ LANGUAGE plpgsql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+declare
+  result json;
+begin
+  if not public.is_corner_admin() then
+    raise exception 'Not allowed';
+  end if;
+
+  select json_build_object(
+    'registered', (select count(*) from public.schools),
+    'active', (select count(*) from public.schools where account_status = 'active'),
+    'inactive', (select count(*) from public.schools where account_status = 'inactive'),
+    'setup_done', (select count(*) from public.schools where setup_completed_at is not null),
+    'setup_pending', (select count(*) from public.schools where setup_completed_at is null),
+    'registrations_by_month', (
+      select coalesce(json_agg(m order by m.month), '[]'::json)
+      from (
+        select to_char(date_trunc('month', created_at), 'YYYY-MM') as month,
+               count(*) as total
+        from public.schools
+        where created_at >= date_trunc('month', now()) - interval '5 months'
+        group by 1
+      ) m
+    )
+  ) into result;
+
+  return result;
+end;
+$function$
+"
+add_corner_receipt,"CREATE OR REPLACE FUNCTION public.add_corner_receipt(p_school uuid, p_type text, p_detail text)
+ RETURNS void
+ LANGUAGE sql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+  insert into public.corner_receipts (school_id, receipt_type, detail)
+  values (p_school, p_type, p_detail);
+$function$
+"
+receipt_on_school_insert,"CREATE OR REPLACE FUNCTION public.receipt_on_school_insert()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+begin
+  perform public.add_corner_receipt(new.id, 'registration', 'School registered through self sign-up.');
+  return new;
+end;
+$function$
+"
+receipt_on_school_update,"CREATE OR REPLACE FUNCTION public.receipt_on_school_update()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+begin
+  if old.setup_completed_at is null and new.setup_completed_at is not null then
+    perform public.add_corner_receipt(new.id, 'setup', 'Setup finished.');
+  end if;
+  if old.terms_accepted_at is null and new.terms_accepted_at is not null then
+    perform public.add_corner_receipt(
+      new.id, 'terms',
+      'Terms ' || coalesce(new.terms_version, '') || ' accepted, version and date recorded.'
+    );
+  end if;
+  return new;
+end;
+$function$
+"
+admin_set_active_term,"CREATE OR REPLACE FUNCTION public.admin_set_active_term(p_term text)
+ RETURNS void
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+declare
+  v_school uuid;
+begin
+  select m.school_id into v_school
+  from public.school_members m
+  where m.user_id = auth.uid() and m.role = 'admin'
+  limit 1;
+  if v_school is null then
+    raise exception 'Not allowed';
+  end if;
+  if p_term not in ('first', 'second', 'third') then
+    raise exception 'Term must be first, second or third';
+  end if;
+
+  update public.school_terms
+  set is_active = false
+  where school_id = v_school and term <> p_term;
+
+  insert into public.school_terms (school_id, term, is_active)
+  values (v_school, p_term, true)
+  on conflict (school_id, term) do update set is_active = true;
+end;
+$function$
+"
+admin_set_open_report,"CREATE OR REPLACE FUNCTION public.admin_set_open_report(p_report text)
+ RETURNS void
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+declare
+  v_school uuid;
+begin
+  select m.school_id into v_school
+  from public.school_members m
+  where m.user_id = auth.uid() and m.role = 'admin'
+  limit 1;
+  if v_school is null then
+    raise exception 'Not allowed';
+  end if;
+  if p_report is not null and p_report not in ('half', 'full') then
+    raise exception 'Report must be half, full or empty';
+  end if;
+
+  update public.schools
+  set open_report = p_report
+  where id = v_school;
+end;
+$function$
+"
+save_score,"CREATE OR REPLACE FUNCTION public.save_score(p_student_id uuid, p_class_id uuid, p_subject_id uuid, p_term text, p_report text, p_ca1 numeric, p_ca2 numeric, p_other_ca numeric, p_exam numeric)
+ RETURNS void
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+declare
+  v_school uuid;
+  v_open text;
+  v_active boolean;
+begin
+  select m.school_id into v_school
+  from public.school_members m
+  where m.user_id = auth.uid()
+  limit 1;
+  if v_school is null then
+    raise exception 'Not allowed';
+  end if;
+
+  if not exists (
+    select 1 from public.subject_assignments sa
+    where sa.teacher_id = auth.uid()
+      and sa.school_id = v_school
+      and sa.class_id = p_class_id
+      and sa.subject_id = p_subject_id
+  ) then
+    raise exception 'You are not assigned to this subject and class';
+  end if;
+
+  if p_report not in ('half', 'full') then
+    raise exception 'Report must be half or full';
+  end if;
+
+  select s.open_report into v_open from public.schools s where s.id = v_school;
+  if v_open is distinct from p_report then
+    raise exception 'This report is not open';
+  end if;
+
+  select t.is_active into v_active
+  from public.school_terms t
+  where t.school_id = v_school and t.term = p_term;
+  if not coalesce(v_active, false) then
+    raise exception 'This term is not active';
+  end if;
+
+  if (p_ca1 not between 0 and 5) or (p_ca2 not between 0 and 5) then
+    raise exception 'CA 1 and CA 2 must be between 0 and 5';
+  end if;
+
+  if p_report = 'full' then
+    if not exists (
+      select 1 from public.report_gates g
+      where g.school_id = v_school
+        and g.term = p_term
+        and g.full_term_open
+    ) then
+      raise exception 'Full term is not open yet';
+    end if;
+    if (p_other_ca not between 0 and 10) then
+      raise exception 'Other CA must be between 0 and 10';
+    end if;
+    if (p_exam not between 0 and 80) then
+      raise exception 'Exam must be between 0 and 80';
+    end if;
+  end if;
+
+  insert into public.scores (
+    school_id, class_id, subject_id, student_id, term,
+    ca1, ca2, other_ca, exam, updated_by, updated_at
+  )
+  values (
+    v_school, p_class_id, p_subject_id, p_student_id, p_term,
+    p_ca1, p_ca2,
+    case when p_report = 'full' then p_other_ca end,
+    case when p_report = 'full' then p_exam end,
+    auth.uid(), now()
+  )
+  on conflict (student_id, subject_id, term) do update set
+    ca1 = excluded.ca1,
+    ca2 = excluded.ca2,
+    other_ca = coalesce(excluded.other_ca, public.scores.other_ca),
+    exam = coalesce(excluded.exam, public.scores.exam),
+    updated_by = excluded.updated_by,
+    updated_at = now();
+end;
+$function$
+"
+teacher_home,"CREATE OR REPLACE FUNCTION public.teacher_home()
+ RETURNS TABLE(class_id uuid, class_name text, subject_id uuid, subject_name text, open_report text, active_term text)
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+declare
+  v_school uuid;
+begin
+  select m.school_id into v_school
+  from public.school_members m
+  where m.user_id = auth.uid()
+  limit 1;
+  if v_school is null then
+    raise exception 'Not allowed';
+  end if;
+
+  return query
+  select
+    c.id,
+    c.name,
+    sub.id,
+    sub.name,
+    (select s.open_report from public.schools s where s.id = v_school),
+    (select t.term from public.school_terms t
+      where t.school_id = v_school and t.is_active limit 1)
+  from public.subject_assignments sa
+  join public.classes c on c.id = sa.class_id
+  join public.subjects sub on sub.id = sa.subject_id
+  where sa.teacher_id = auth.uid() and sa.school_id = v_school;
+end;
+$function$
+"
+admin_publish_report,"CREATE OR REPLACE FUNCTION public.admin_publish_report(p_class_id uuid, p_subject_id uuid, p_term text, p_report text)
+ RETURNS void
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+declare
+  v_school_id uuid;
+  v_stage text;
+  v_approved timestamptz;
+begin
+  select school_id into v_school_id
+  from classes where id = p_class_id;
+
+  if v_school_id is null then
+    raise exception 'Class not found';
+  end if;
+
+  if not exists (
+    select 1 from school_members
+    where user_id = auth.uid()
+      and school_id = v_school_id
+      and role = 'admin'
+  ) then
+    raise exception 'Only the school admin can publish a report';
+  end if;
+
+  select stage, principal_approved_at into v_stage, v_approved
+  from teacher_reports
+  where school_id = v_school_id
+    and class_id = p_class_id
+    and subject_id = p_subject_id
+    and term = p_term
+    and report = p_report;
+
+  if v_stage is null then
+    raise exception 'Report not found';
+  end if;
+
+  if v_stage <> 'principal' or v_approved is null then
+    raise exception 'The principal must approve this report before it can be published';
+  end if;
+
+  update teacher_reports
+  set stage = 'published',
+      updated_at = now()
+  where school_id = v_school_id
+    and class_id = p_class_id
+    and subject_id = p_subject_id
+    and term = p_term
+    and report = p_report;
+end;
+$function$
+"
+submit_teacher_report,"CREATE OR REPLACE FUNCTION public.submit_teacher_report(p_class_id uuid, p_subject_id uuid, p_term text, p_report text)
+ RETURNS void
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+declare
+  v_school uuid;
+  v_open text;
+  v_active boolean;
+begin
+  select m.school_id into v_school
+  from public.school_members m
+  where m.user_id = auth.uid()
+  limit 1;
+  if v_school is null then
+    raise exception 'Not allowed';
+  end if;
+
+  if not exists (
+    select 1 from public.subject_assignments sa
+    where sa.teacher_id = auth.uid()
+      and sa.school_id = v_school
+      and sa.class_id = p_class_id
+      and sa.subject_id = p_subject_id
+  ) then
+    raise exception 'You are not assigned to this subject and class';
+  end if;
+
+  if p_report not in ('half', 'full') then
+    raise exception 'Report must be half or full';
+  end if;
+
+  select s.open_report into v_open from public.schools s where s.id = v_school;
+  if v_open is distinct from p_report then
+    raise exception 'This report is not open';
+  end if;
+
+  select t.is_active into v_active
+  from public.school_terms t
+  where t.school_id = v_school and t.term = p_term;
+  if not coalesce(v_active, false) then
+    raise exception 'This term is not active';
+  end if;
+
+  insert into public.teacher_reports (
+    school_id, class_id, subject_id, teacher_id, term, report, stage, submitted_at, updated_at
+  )
+  values (
+    v_school, p_class_id, p_subject_id, auth.uid(), p_term, p_report, 'submitted', now(), now()
+  )
+  on conflict (school_id, class_id, subject_id, term, report) do update set
+    stage = 'submitted',
+    teacher_id = auth.uid(),
+    submitted_at = now(),
+    updated_at = now()
+  where public.teacher_reports.stage <> 'published';
+end;
+$function$
+"
+principal_assign_vetter,"CREATE OR REPLACE FUNCTION public.principal_assign_vetter(p_class_id uuid, p_subject_id uuid, p_term text, p_report text, p_vetter_id uuid)
+ RETURNS void
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+declare
+  v_school_id uuid;
+  v_stage text;
+  v_owner uuid;
+begin
+  select school_id into v_school_id
+  from classes where id = p_class_id;
+
+  if v_school_id is null then
+    raise exception 'Class not found';
+  end if;
+
+  if not exists (
+    select 1 from school_members
+    where user_id = auth.uid()
+      and school_id = v_school_id
+      and role = 'principal'
+  ) then
+    raise exception 'Only the principal can assign a vetter';
+  end if;
+
+  if not exists (
+    select 1 from school_members
+    where user_id = p_vetter_id
+      and school_id = v_school_id
+      and role in ('subject_teacher', 'class_teacher')
+  ) then
+    raise exception 'Vetter must be a teacher in this school';
+  end if;
+
+  select stage, teacher_id into v_stage, v_owner
+  from teacher_reports
+  where school_id = v_school_id
+    and class_id = p_class_id
+    and subject_id = p_subject_id
+    and term = p_term
+    and report = p_report;
+
+  if v_stage is null then
+    raise exception 'Report not found';
+  end if;
+
+  if v_owner = p_vetter_id then
+    raise exception 'A teacher cannot vet their own report';
+  end if;
+
+  if v_stage not in ('submitted', 'sme_vetting') then
+    raise exception 'This report has already moved past vetting';
+  end if;
+
+  update teacher_reports
+  set sme_vetter_id = p_vetter_id,
+      stage = 'sme_vetting',
+      updated_at = now()
+  where school_id = v_school_id
+    and class_id = p_class_id
+    and subject_id = p_subject_id
+    and term = p_term
+    and report = p_report;
+end;
+$function$
+"
+sme_vetter_decide,"CREATE OR REPLACE FUNCTION public.sme_vetter_decide(p_class_id uuid, p_subject_id uuid, p_term text, p_report text, p_decision text)
+ RETURNS void
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+declare
+  v_school_id uuid;
+  v_stage text;
+  v_vetter uuid;
+begin
+  if p_decision not in ('pass', 'return') then
+    raise exception 'Decision must be pass or return';
+  end if;
+
+  select school_id into v_school_id
+  from classes where id = p_class_id;
+
+  if v_school_id is null then
+    raise exception 'Class not found';
+  end if;
+
+  select stage, sme_vetter_id into v_stage, v_vetter
+  from teacher_reports
+  where school_id = v_school_id
+    and class_id = p_class_id
+    and subject_id = p_subject_id
+    and term = p_term
+    and report = p_report;
+
+  if v_stage is null then
+    raise exception 'Report not found';
+  end if;
+
+  if v_vetter is distinct from auth.uid() then
+    raise exception 'Only the assigned vetter can decide on this report';
+  end if;
+
+  if v_stage <> 'sme_vetting' then
+    raise exception 'This report is not waiting for vetting';
+  end if;
+
+  if p_decision = 'pass' then
+    update teacher_reports
+    set stage = 'principal',
+        updated_at = now()
+    where school_id = v_school_id
+      and class_id = p_class_id
+      and subject_id = p_subject_id
+      and term = p_term
+      and report = p_report;
+  else
+    update teacher_reports
+    set stage = 'submitted',
+        sme_vetter_id = null,
+        updated_at = now()
+    where school_id = v_school_id
+      and class_id = p_class_id
+      and subject_id = p_subject_id
+      and term = p_term
+      and report = p_report;
+  end if;
+end;
+$function$
+"
+principal_decide,"CREATE OR REPLACE FUNCTION public.principal_decide(p_class_id uuid, p_subject_id uuid, p_term text, p_report text, p_decision text)
+ RETURNS void
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+declare
+  v_school_id uuid;
+  v_stage text;
+begin
+  if p_decision not in ('approve', 'return') then
+    raise exception 'Decision must be approve or return';
+  end if;
+
+  select school_id into v_school_id
+  from classes where id = p_class_id;
+
+  if v_school_id is null then
+    raise exception 'Class not found';
+  end if;
+
+  if not exists (
+    select 1 from school_members
+    where user_id = auth.uid()
+      and school_id = v_school_id
+      and role = 'principal'
+  ) then
+    raise exception 'Only the principal can decide on this report';
+  end if;
+
+  select stage into v_stage
+  from teacher_reports
+  where school_id = v_school_id
+    and class_id = p_class_id
+    and subject_id = p_subject_id
+    and term = p_term
+    and report = p_report;
+
+  if v_stage is null then
+    raise exception 'Report not found';
+  end if;
+
+  if v_stage <> 'principal' then
+    raise exception 'This report is not waiting for the principal';
+  end if;
+
+  if p_decision = 'approve' then
+    update teacher_reports
+    set principal_approved_at = now(),
+        updated_at = now()
+    where school_id = v_school_id
+      and class_id = p_class_id
+      and subject_id = p_subject_id
+      and term = p_term
+      and report = p_report;
+  else
+    update teacher_reports
+    set stage = 'submitted',
+        sme_vetter_id = null,
+        principal_approved_at = null,
+        updated_at = now()
+    where school_id = v_school_id
+      and class_id = p_class_id
+      and subject_id = p_subject_id
+      and term = p_term
+      and report = p_report;
+  end if;
+end;
+$function$
+"
+raise_report_flag,"CREATE OR REPLACE FUNCTION public.raise_report_flag(p_class_id uuid, p_subject_id uuid, p_term text, p_report text, p_student_id uuid, p_note text)
+ RETURNS uuid
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+declare
+  v_school_id uuid;
+  v_flag_id uuid;
+begin
+  if p_note is null or btrim(p_note) = '' then
+    raise exception 'A flag needs a note';
+  end if;
+
+  select school_id into v_school_id
+  from classes where id = p_class_id;
+
+  if v_school_id is null then
+    raise exception 'Class not found';
+  end if;
+
+  if not exists (
+    select 1 from school_members
+    where user_id = auth.uid()
+      and school_id = v_school_id
+  ) then
+    raise exception 'You are not a member of this school';
+  end if;
+
+  if not exists (
+    select 1 from students
+    where id = p_student_id
+      and class_id = p_class_id
+      and school_id = v_school_id
+  ) then
+    raise exception 'Student is not in this class';
+  end if;
+
+  if not exists (
+    select 1 from teacher_reports
+    where school_id = v_school_id
+      and class_id = p_class_id
+      and subject_id = p_subject_id
+      and term = p_term
+      and report = p_report
+  ) then
+    raise exception 'Report not found';
+  end if;
+
+  insert into report_flags (
+    school_id, class_id, subject_id, term, report,
+    student_id, raised_by, note
+  )
+  values (
+    v_school_id, p_class_id, p_subject_id, p_term, p_report,
+    p_student_id, auth.uid(), btrim(p_note)
+  )
+  returning id into v_flag_id;
+
+  return v_flag_id;
+end;
+$function$
+"
+check_open_flags_before_release,"CREATE OR REPLACE FUNCTION public.check_open_flags_before_release()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SET search_path TO 'public'
+AS $function$
+begin
+  if (
+    (new.stage = 'published' and old.stage is distinct from 'published')
+    or (new.principal_approved_at is not null and old.principal_approved_at is null)
+  ) then
+    if exists (
+      select 1 from report_flags
+      where school_id = new.school_id
+        and class_id = new.class_id
+        and subject_id = new.subject_id
+        and term = new.term
+        and report = new.report
+        and resolved_at is null
+    ) then
+      raise exception 'This report has open flags. Resolve them first.';
+    end if;
+  end if;
+  return new;
+end;
+$function$
+"
+resolve_report_flag,"CREATE OR REPLACE FUNCTION public.resolve_report_flag(p_flag_id uuid)
+ RETURNS void
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+declare
+  v_flag report_flags%rowtype;
+  v_allowed boolean;
+begin
+  select * into v_flag
+  from report_flags
+  where id = p_flag_id;
+
+  if v_flag.id is null then
+    raise exception 'Flag not found';
+  end if;
+
+  if v_flag.resolved_at is not null then
+    raise exception 'This flag is already resolved';
+  end if;
+
+  v_allowed := exists (
+    select 1 from school_members
+    where user_id = auth.uid()
+      and school_id = v_flag.school_id
+      and role = 'principal'
+  )
+  or exists (
+    select 1 from classes
+    where id = v_flag.class_id
+      and class_teacher_id = auth.uid()
+  )
+  or exists (
+    select 1 from subject_assignments
+    where school_id = v_flag.school_id
+      and class_id = v_flag.class_id
+      and subject_id = v_flag.subject_id
+      and teacher_id = auth.uid()
+  );
+
+  if not v_allowed then
+    raise exception 'Only the principal, the class teacher or the subject teacher can resolve this flag';
+  end if;
+
+  update report_flags
+  set resolved_at = now()
+  where id = p_flag_id;
+end;
+$function$
+"
+teacher_report_view,"CREATE OR REPLACE FUNCTION public.teacher_report_view(p_class_id uuid, p_subject_id uuid, p_term text, p_report text)
+ RETURNS TABLE(student_id uuid, student_name text, ca1 numeric, ca2 numeric, other_ca numeric, exam numeric, half_total numeric, printed_half numeric, full_total numeric, open_flags integer, report_stage text, principal_approved boolean)
+ LANGUAGE sql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+with cls as (
+  select c.school_id
+  from classes c
+  where c.id = p_class_id
+),
+rep as (
+  select
+    cls.school_id,
+    coalesce(
+      (select tr.stage from teacher_reports tr
+        where tr.class_id = p_class_id
+          and tr.subject_id = p_subject_id
+          and tr.term = p_term
+          and tr.report = p_report),
+      'submitted'
+    ) as stage,
+    (select tr.principal_approved_at from teacher_reports tr
+      where tr.class_id = p_class_id
+        and tr.subject_id = p_subject_id
+        and tr.term = p_term
+        and tr.report = p_report) as approved_at
+  from cls
+)
+select
+  s.id,
+  s.full_name,
+  sc.ca1,
+  sc.ca2,
+  sc.other_ca,
+  sc.exam,
+  coalesce(sc.ca1, 0) + coalesce(sc.ca2, 0),
+  (coalesce(sc.ca1, 0) + coalesce(sc.ca2, 0)) * sch.half_term_factor,
+  coalesce(sc.ca1, 0) + coalesce(sc.ca2, 0) + coalesce(sc.other_ca, 0) + coalesce(sc.exam, 0),
+  (
+    select count(*)::integer
+    from report_flags f
+    where f.student_id = s.id
+      and f.class_id = p_class_id
+      and f.subject_id = p_subject_id
+      and f.term = p_term
+      and f.report = p_report
+      and f.resolved_at is null
+  ),
+  rep.stage,
+  (rep.approved_at is not null)
+from rep
+join schools sch on sch.id = rep.school_id
+join students s on s.class_id = p_class_id and s.school_id = rep.school_id
+left join scores sc
+  on sc.student_id = s.id
+ and sc.subject_id = p_subject_id
+ and sc.term = p_term
+where exists (
+  select 1 from school_members sm
+  where sm.school_id = rep.school_id
+    and sm.user_id = auth.uid()
+)
+order by s.full_name;
+$function$
+"
+admin_set_half_term_factor,"CREATE OR REPLACE FUNCTION public.admin_set_half_term_factor(p_school_id uuid, p_factor integer)
+ RETURNS void
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+begin
+  if p_factor is null or p_factor < 1 or p_factor > 10 then
+    raise exception 'The multiplier must be a whole number from 1 to 10';
+  end if;
+
+  if not exists (
+    select 1 from school_members
+    where user_id = auth.uid()
+      and school_id = p_school_id
+      and role = 'admin'
+  ) then
+    raise exception 'Only the school admin can change the multiplier';
+  end if;
+
+  update schools
+  set half_term_factor = p_factor
+  where id = p_school_id;
+end;
+$function$
+"
+principal_teacher_list,"CREATE OR REPLACE FUNCTION public.principal_teacher_list()
+ RETURNS TABLE(user_id uuid, full_name text, role text)
+ LANGUAGE sql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+select sm.user_id, sm.full_name, sm.role
+from school_members sm
+where sm.school_id = (
+    select me.school_id from school_members me
+    where me.user_id = auth.uid()
+      and me.role = 'principal'
+    limit 1
+  )
+  and sm.role in ('subject_teacher', 'class_teacher')
+order by sm.full_name;
+$function$
+"
+my_vetting_list,"CREATE OR REPLACE FUNCTION public.my_vetting_list()
+ RETURNS TABLE(class_id uuid, class_name text, subject_id uuid, subject_name text, term text, report text, stage text, owner_name text, open_flags integer)
+ LANGUAGE sql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+select
+  c.id,
+  c.name,
+  sub.id,
+  sub.name,
+  tr.term,
+  tr.report,
+  tr.stage,
+  (select sm.full_name from school_members sm
+    where sm.user_id = tr.teacher_id
+      and sm.school_id = tr.school_id
+    limit 1),
+  (select count(*)::integer from report_flags f
+    where f.school_id = tr.school_id
+      and f.class_id = tr.class_id
+      and f.subject_id = tr.subject_id
+      and f.term = tr.term
+      and f.report = tr.report
+      and f.resolved_at is null)
+from teacher_reports tr
+join classes c on c.id = tr.class_id
+join subjects sub on sub.id = tr.subject_id
+where tr.sme_vetter_id = auth.uid()
+  and tr.stage = 'sme_vetting'
+order by c.name, sub.name, tr.report;
+$function$
+"
+report_flags_list,"CREATE OR REPLACE FUNCTION public.report_flags_list(p_class_id uuid, p_subject_id uuid, p_term text, p_report text)
+ RETURNS TABLE(id uuid, student_id uuid, student_name text, note text, created_at timestamp with time zone)
+ LANGUAGE sql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+  select f.id, f.student_id, s.full_name as student_name, f.note, f.created_at
+  from report_flags f
+  join students s on s.id = f.student_id
+  where f.class_id = p_class_id
+    and f.subject_id = p_subject_id
+    and f.term = p_term
+    and f.report = p_report
+    and f.resolved_at is null
+    and f.school_id = (
+      select sm.school_id from school_members sm
+      where sm.user_id = auth.uid()
+      limit 1
+    )
+  order by f.created_at;
+$function$
+"
+principal_review_list,"CREATE OR REPLACE FUNCTION public.principal_review_list()
+ RETURNS TABLE(class_id uuid, class_name text, subject_id uuid, subject_name text, term text, report text, stage text, sme_vetter_id uuid, vetter_name text, submitted_at timestamp with time zone, principal_approved boolean, open_flags integer)
+ LANGUAGE sql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+select
+  c.id,
+  c.name,
+  sub.id,
+  sub.name,
+  tr.term,
+  tr.report,
+  tr.stage,
+  tr.sme_vetter_id,
+  (select sm.full_name from school_members sm
+    where sm.user_id = tr.sme_vetter_id
+      and sm.school_id = tr.school_id
+    limit 1),
+  tr.submitted_at,
+  (tr.principal_approved_at is not null),
+  (select count(*)::integer from report_flags f
+    where f.school_id = tr.school_id
+      and f.class_id = tr.class_id
+      and f.subject_id = tr.subject_id
+      and f.term = tr.term
+      and f.report = tr.report
+      and f.resolved_at is null)
+from teacher_reports tr
+join classes c on c.id = tr.class_id
+join subjects sub on sub.id = tr.subject_id
+where exists (
+  select 1 from school_members me
+  where me.school_id = tr.school_id
+    and me.user_id = auth.uid()
+    and me.role in ('principal', 'admin')
+)
+order by c.name, sub.name, tr.report;
+$function$
+"
+set_staff_roles,"CREATE OR REPLACE FUNCTION public.set_staff_roles(p_school_id uuid, p_staff_id text, p_roles text[])
+ RETURNS void
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+declare
+  v_user uuid;
+  v_name text;
+  r text;
+begin
+  if not has_role(p_school_id, 'admin') then
+    raise exception 'Only the school admin can change roles.';
+  end if;
+  if p_roles is null or cardinality(p_roles) = 0 then
+    raise exception 'Pick at least one role.';
+  end if;
+  foreach r in array p_roles loop
+    if r not in ('principal','vice_principal','class_teacher','subject_teacher') then
+      raise exception 'Role % is not in the list.', r;
+    end if;
+  end loop;
+  if cardinality(p_roles) > 1 and not exists (
+    select 1 from schools where id = p_school_id and allow_multiple_roles
+  ) then
+    raise exception 'This school does not allow more than one role per teacher.';
+  end if;
+  select user_id, full_name into v_user, v_name
+  from school_members
+  where school_id = p_school_id and staff_id = p_staff_id
+  limit 1;
+  if v_user is null then
+    raise exception 'No teacher has that Staff ID.';
+  end if;
+  delete from school_members
+  where user_id = v_user and school_id = p_school_id
+    and role in ('principal','vice_principal','class_teacher','subject_teacher')
+    and role <> all(p_roles);
+  insert into school_members (user_id, school_id, role, staff_id, full_name)
+  select v_user, p_school_id, x, p_staff_id, v_name
+  from unnest(p_roles) as x
+  on conflict do nothing;
+end $function$
+"
+admin_student_summary,"CREATE OR REPLACE FUNCTION public.admin_student_summary(p_term text)
+ RETURNS TABLE(student_id uuid, student_name text, class_id uuid, class_name text, subjects_count integer, half_average numeric, full_average numeric, full_position integer)
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+declare
+  v_school uuid;
+begin
+  select sm.school_id into v_school
+  from school_members sm
+  where sm.user_id = auth.uid()
+    and sm.role in ('admin', 'principal')
+  limit 1;
+
+  if v_school is null then
+    raise exception 'Only the admin or principal can view results';
+  end if;
+
+  return query
+  with base as (
+    select
+      s.student_id,
+      s.class_id,
+      (coalesce(s.ca1, 0) + coalesce(s.ca2, 0)) * 4 as half_total,
+      case when s.other_ca is not null and s.exam is not null
+        then coalesce(s.ca1, 0) + coalesce(s.ca2, 0) + s.other_ca + s.exam
+      end as full_total,
+      (s.ca1 is not null and s.ca2 is not null) as half_done
+    from scores s
+    where s.school_id = v_school
+      and s.term = p_term
+  ),
+  agg as (
+    select
+      b.student_id,
+      b.class_id,
+      count(*)::int as subjects_count,
+      case when count(*) = count(case when b.half_done then 1 end)
+        then avg(b.half_total) end as half_avg,
+      case when count(*) = count(b.full_total)
+        then avg(b.full_total) end as full_avg
+    from base b
+    group by b.student_id, b.class_id
+  )
+  select
+    a.student_id,
+    st.full_name,
+    a.class_id,
+    c.name,
+    a.subjects_count,
+    round(a.half_avg, 1),
+    round(a.full_avg, 1),
+    case when a.full_avg is null then null
+      else rank() over (
+        partition by a.class_id
+        order by a.full_avg desc nulls last
+      )::int
+    end
+  from agg a
+  join students st on st.id = a.student_id
+  join classes c on c.id = a.class_id
+  order by c.name, a.full_avg desc nulls last, st.full_name;
+end;
+$function$
+"
+admin_results_rows,"CREATE OR REPLACE FUNCTION public.admin_results_rows(p_term text)
+ RETURNS TABLE(student_id uuid, student_name text, class_id uuid, class_name text, subject_id uuid, subject_name text, ca1 numeric, ca2 numeric, ca3 numeric, ca4 numeric, other_ca numeric, exam numeric, half_term_total numeric, full_term_total numeric)
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+declare
+  v_school uuid;
+begin
+  select sm.school_id into v_school
+  from school_members sm
+  where sm.user_id = auth.uid()
+    and sm.role in ('admin', 'principal')
+  limit 1;
+
+  if v_school is null then
+    raise exception 'Only the admin or principal can view results';
+  end if;
+
+  return query
+  select
+    s.student_id,
+    st.full_name,
+    s.class_id,
+    c.name,
+    s.subject_id,
+    sub.name,
+    s.ca1,
+    s.ca2,
+    s.ca3,
+    s.ca4,
+    s.other_ca,
+    s.exam,
+    (coalesce(s.ca1, 0) + coalesce(s.ca2, 0)) * 4,
+    coalesce(s.ca1, 0) + coalesce(s.ca2, 0)
+      + coalesce(s.other_ca, 0) + coalesce(s.exam, 0)
+  from scores s
+  join students st on st.id = s.student_id
+  join classes c on c.id = s.class_id
+  join subjects sub on sub.id = s.subject_id
+  where s.school_id = v_school
+    and s.term = p_term
+  order by c.name, st.full_name, sub.name;
+end;
+$function$
+"
+admin_apply_default_grade_bands,"CREATE OR REPLACE FUNCTION public.admin_apply_default_grade_bands(p_level text)
+ RETURNS integer
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+declare
+  v_school uuid;
+  v_count integer;
+begin
+  select school_id into v_school
+  from school_members
+  where user_id = auth.uid() and role = 'admin'
+  limit 1;
+
+  if v_school is null then
+    raise exception 'Only the school admin can add grade bands';
+  end if;
+
+  if p_level = 'primary' then
+    insert into grade_bands (school_id, level, scale, code, min_score, remark) values
+      (v_school, 'primary', 'full', 'A', 70, 'Outstanding'),
+      (v_school, 'primary', 'full', 'B', 60, 'Very Good'),
+      (v_school, 'primary', 'full', 'C', 50, 'Good'),
+      (v_school, 'primary', 'full', 'D', 45, 'Fair'),
+      (v_school, 'primary', 'full', 'E', 40, 'Weak'),
+      (v_school, 'primary', 'full', 'F', 0, 'Fail')
+    on conflict (school_id, level, scale, code) do nothing;
+  elsif p_level in ('jss', 'sss') then
+    insert into grade_bands (school_id, level, scale, code, min_score, remark) values
+      (v_school, p_level, 'full', 'A1', 75, 'Excellent'),
+      (v_school, p_level, 'full', 'B2', 70, 'Very Good'),
+      (v_school, p_level, 'full', 'B3', 65, 'Good'),
+      (v_school, p_level, 'full', 'C4', 60, 'Credit'),
+      (v_school, p_level, 'full', 'C5', 55, 'Credit'),
+      (v_school, p_level, 'full', 'C6', 50, 'Credit'),
+      (v_school, p_level, 'full', 'D7', 45, 'Pass'),
+      (v_school, p_level, 'full', 'E8', 40, 'Weak Pass'),
+      (v_school, p_level, 'full', 'F9', 0, 'Fail')
+    on conflict (school_id, level, scale, code) do nothing;
+  else
+    raise exception 'Unknown level: %', p_level;
+  end if;
+
+  get diagnostics v_count = row_count;
+  return v_count;
+end;
+$function$
+"
+save_score,"CREATE OR REPLACE FUNCTION public.save_score(p_student_id uuid, p_class_id uuid, p_subject_id uuid, p_term text, p_report text, p_ca1 numeric, p_ca2 numeric, p_ca3 numeric, p_ca4 numeric, p_exam numeric)
+ RETURNS void
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+declare
+  v_school uuid;
+  v_open text;
+  v_active boolean;
+begin
+  select m.school_id into v_school
+  from public.school_members m
+  where m.user_id = auth.uid()
+  limit 1;
+  if v_school is null then
+    raise exception 'Not allowed';
+  end if;
+
+  if not exists (
+    select 1 from public.subject_assignments sa
+    where sa.teacher_id = auth.uid()
+      and sa.school_id = v_school
+      and sa.class_id = p_class_id
+      and sa.subject_id = p_subject_id
+  ) then
+    raise exception 'You are not assigned to this subject and class';
+  end if;
+
+  if p_report not in ('half', 'full') then
+    raise exception 'Report must be half or full';
+  end if;
+
+  select s.open_report into v_open from public.schools s where s.id = v_school;
+  if v_open is distinct from p_report then
+    raise exception 'This report is not open';
+  end if;
+
+  select t.is_active into v_active
+  from public.school_terms t
+  where t.school_id = v_school and t.term = p_term;
+  if not coalesce(v_active, false) then
+    raise exception 'This term is not active';
+  end if;
+
+  if (p_ca1 not between 0 and 5) or (p_ca2 not between 0 and 5) then
+    raise exception 'CA 1 and CA 2 must be between 0 and 5';
+  end if;
+
+  if p_report = 'full' then
+    if not exists (
+      select 1 from public.report_gates g
+      where g.school_id = v_school
+        and g.term = p_term
+        and g.full_term_open
+    ) then
+      raise exception 'Full term is not open yet';
+    end if;
+    if p_ca3 is null or p_ca4 is null
+       or p_ca3 not between 0 and 5
+       or p_ca4 not between 0 and 5 then
+      raise exception 'CA 3 and CA 4 must be between 0 and 5';
+    end if;
+    if p_exam is null or p_exam not between 0 and 80 then
+      raise exception 'Exam must be between 0 and 80';
+    end if;
+  end if;
+
+  insert into public.scores (
+    school_id, class_id, subject_id, student_id, term,
+    ca1, ca2, ca3, ca4, other_ca, exam, updated_by, updated_at
+  )
+  values (
+    v_school, p_class_id, p_subject_id, p_student_id, p_term,
+    p_ca1, p_ca2,
+    case when p_report = 'full' then p_ca3 end,
+    case when p_report = 'full' then p_ca4 end,
+    case when p_report = 'full' then coalesce(p_ca3, 0) + coalesce(p_ca4, 0) end,
+    case when p_report = 'full' then p_exam end,
+    auth.uid(), now()
+  )
+  on conflict (student_id, subject_id, term) do update set
+    ca1 = excluded.ca1,
+    ca2 = excluded.ca2,
+    ca3 = coalesce(excluded.ca3, public.scores.ca3),
+    ca4 = coalesce(excluded.ca4, public.scores.ca4),
+    other_ca = coalesce(excluded.other_ca, public.scores.other_ca),
+    exam = coalesce(excluded.exam, public.scores.exam),
+    updated_by = excluded.updated_by,
+    updated_at = now();
+end;
+$function$
+"
+get_score_sheet,"CREATE OR REPLACE FUNCTION public.get_score_sheet(p_class_id uuid, p_subject_id uuid, p_term text)
+ RETURNS TABLE(student_id uuid, full_name text, admission_no text, ca1 numeric, ca2 numeric, ca3 numeric, ca4 numeric, other_ca numeric, exam numeric)
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+declare
+  v_school uuid;
+begin
+  select m.school_id into v_school
+  from public.school_members m
+  where m.user_id = auth.uid()
+  limit 1;
+  if v_school is null then
+    raise exception 'Not allowed';
+  end if;
+
+  if not exists (
+    select 1 from public.subject_assignments sa
+    where sa.teacher_id = auth.uid()
+      and sa.school_id = v_school
+      and sa.class_id = p_class_id
+      and sa.subject_id = p_subject_id
+  ) then
+    raise exception 'You are not assigned to this subject and class';
+  end if;
+
+  return query
+  select
+    st.id,
+    st.full_name,
+    st.admission_no,
+    sc.ca1,
+    sc.ca2,
+    sc.ca3,
+    sc.ca4,
+    sc.other_ca,
+    sc.exam
+  from public.students st
+  left join public.scores sc
+    on sc.student_id = st.id
+   and sc.subject_id = p_subject_id
+   and sc.term = p_term
+  where st.class_id = p_class_id and st.school_id = v_school
+  order by st.full_name;
+end;
+$function$
+"
+upload_scores,"CREATE OR REPLACE FUNCTION public.upload_scores(p_term text, p_report text, p_rows jsonb)
+ RETURNS integer
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+declare
+  v_school uuid;
+  v_open text;
+  v_active boolean;
+  v_row jsonb;
+  v_student uuid;
+  v_class uuid;
+  v_subject uuid;
+  v_ca1 numeric;
+  v_ca2 numeric;
+  v_ca3 numeric;
+  v_ca4 numeric;
+  v_exam numeric;
+  v_count integer := 0;
+begin
+  select m.school_id into v_school
+  from public.school_members m
+  where m.user_id = auth.uid()
+  limit 1;
+  if v_school is null then
+    raise exception 'Not allowed. Nothing was saved.';
+  end if;
+
+  if p_report not in ('half', 'full') then
+    raise exception 'Report must be half or full. Nothing was saved.';
+  end if;
+
+  select s.open_report into v_open from public.schools s where s.id = v_school;
+  if v_open is distinct from p_report then
+    raise exception 'This report is not open. Nothing was saved.';
+  end if;
+
+  select t.is_active into v_active
+  from public.school_terms t
+  where t.school_id = v_school and t.term = p_term;
+  if not coalesce(v_active, false) then
+    raise exception 'This term is not active. Nothing was saved.';
+  end if;
+
+  if p_report = 'full' and not exists (
+    select 1 from public.report_gates g
+    where g.school_id = v_school
+      and g.term = p_term
+      and g.full_term_open
+  ) then
+    raise exception 'Full term is not open yet. Nothing was saved.';
+  end if;
+
+  for v_row in select * from jsonb_array_elements(p_rows) loop
+    v_student := (v_row->>'student_id')::uuid;
+    v_class := (v_row->>'class_id')::uuid;
+    v_subject := (v_row->>'subject_id')::uuid;
+
+    if not exists (
+      select 1 from public.subject_assignments sa
+      where sa.teacher_id = auth.uid()
+        and sa.school_id = v_school
+        and sa.class_id = v_class
+        and sa.subject_id = v_subject
+    ) then
+      raise exception 'You are not assigned to one of these subjects. Nothing was saved.';
+    end if;
+
+    if not exists (
+      select 1 from public.students st
+      where st.id = v_student
+        and st.class_id = v_class
+        and st.school_id = v_school
+    ) then
+      raise exception 'A student is not in that class. Nothing was saved.';
+    end if;
+
+    v_ca1 := nullif(v_row->>'ca1', '')::numeric;
+    v_ca2 := nullif(v_row->>'ca2', '')::numeric;
+    v_ca3 := nullif(v_row->>'ca3', '')::numeric;
+    v_ca4 := nullif(v_row->>'ca4', '')::numeric;
+    v_exam := nullif(v_row->>'exam', '')::numeric;
+
+    if v_ca1 is null or v_ca2 is null
+       or v_ca1 not between 0 and 5
+       or v_ca2 not between 0 and 5 then
+      raise exception 'CA 1 and CA 2 must be between 0 and 5 on every row. Nothing was saved.';
+    end if;
+
+    if p_report = 'full' then
+      if v_ca3 is null or v_ca4 is null
+         or v_ca3 not between 0 and 5
+         or v_ca4 not between 0 and 5 then
+        raise exception 'CA 3 and CA 4 must be between 0 and 5 on every row. Nothing was saved.';
+      end if;
+      if v_exam is null or v_exam not between 0 and 80 then
+        raise exception 'Exam must be between 0 and 80 on every row. Nothing was saved.';
+      end if;
+    end if;
+
+    insert into public.scores (
+      school_id, class_id, subject_id, student_id, term,
+      ca1, ca2, ca3, ca4, other_ca, exam, updated_by, updated_at
+    )
+    values (
+      v_school, v_class, v_subject, v_student, p_term,
+      v_ca1, v_ca2,
+      case when p_report = 'full' then v_ca3 end,
+      case when p_report = 'full' then v_ca4 end,
+      case when p_report = 'full' then coalesce(v_ca3, 0) + coalesce(v_ca4, 0) end,
+      case when p_report = 'full' then v_exam end,
+      auth.uid(), now()
+    )
+    on conflict (student_id, subject_id, term) do update set
+      ca1 = excluded.ca1,
+      ca2 = excluded.ca2,
+      ca3 = coalesce(excluded.ca3, public.scores.ca3),
+      ca4 = coalesce(excluded.ca4, public.scores.ca4),
+      other_ca = coalesce(excluded.other_ca, public.scores.other_ca),
+      exam = coalesce(excluded.exam, public.scores.exam),
+      updated_by = excluded.updated_by,
+      updated_at = now();
+
+    v_count := v_count + 1;
+  end loop;
+
+  return v_count;
+end;
+$function$
+"
